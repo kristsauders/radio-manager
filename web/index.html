@@ -33,20 +33,19 @@ select{background:var(--card);color:var(--text);border:1px solid var(--line);bor
 <header><h1>ft8d</h1><span id="state" class="muted">loading…</span><span id="totals" class="muted"></span></header>
 <main>
 <section><h2>Bands</h2>
-<div class="legend" aria-label="Band card legend">
-  <span><span class="sw" style="border-color:var(--accent)"></span><b>Listening now</b> — daemon is on this band</span>
-  <span><span class="sw" style="border-color:var(--hot)"></span><b>Hot</b> — recent rate ≥ 6/period and ≥ 1.5× this band's own average</span>
-  <span><span class="sw" style="border-color:var(--good)"></span><b>Busy</b> — recent rate ≥ 3/period</span>
-  <span><span class="sw" style="border-color:var(--line)"></span><b>Quiet</b> — below that</span>
+<div class="legend" aria-label="Band card colors">
+  <span><span class="sw" style="border-color:var(--accent)"></span>Blue: listening now</span>
+  <span><span class="sw" style="border-color:var(--hot)"></span>Red: hot</span>
+  <span><span class="sw" style="border-color:var(--good)"></span>Green: busy</span>
+  <span><span class="sw" style="border-color:var(--line)"></span>Grey: quiet</span>
 </div>
-<p class="muted" style="margin:0 0 12px">“Recent rate” is a 50/50 blend of the last cycle and the previous score (EWMA). Hotness compares each band only to <em>its own</em> last-20-cycle average, so 20m being busier than 80m does not make it “hotter”.</p>
 <div id="bands" class="grid"><p class="muted">loading…</p></div></section>
-<section class="panel"><h2>Decodes per 15 s cycle <label class="muted">band: <select id="bandfilter"><option value="">All bands (each bar is one 15 s visit)</option></select></label></h2>
+<section class="panel"><h2>Decodes per 15 s cycle <label class="muted">band: <select id="bandfilter"><option value="">All bands</option></select></label></h2>
 <canvas id="chart" width="1100" height="180"></canvas>
-<p class="note">Bars are coloured by count only: red ≥ 25, green ≥ 10, blue below. Use the filter to see one band's history alone — with “All bands” the bars jump between bands as the daemon rotates.</p></section>
+<p class="note">Red ≥ 25, green ≥ 10, blue below.</p></section>
 <section class="panel"><h2>How each band is behaving (last hour)</h2>
 <div class="scroll"><table><thead><tr><th>Band</th><th>Recent rate</th><th>Own average</th><th>Ratio</th><th>Last visit</th><th>Gridded decodes</th><th>Median distance</th><th>Longest</th></tr></thead><tbody id="behave"><tr><td colspan="8" class="muted">loading…</td></tr></tbody></table></div>
-<p class="note">Distances are from the sender's grid square in the decode to your home grid (FN31), last hour only. “Gridded” counts decodes that carried a grid — CQ and report messages often have none.</p></section>
+<p class="note">Last hour, from FN31. Gridded = decodes with a grid square.</p></section>
 <div class="cols">
 <section class="panel"><h2>New stations</h2><div class="scroll"><table><thead><tr><th>Time</th><th>Call</th><th>Band</th><th>Where / why</th></tr></thead><tbody id="new"><tr><td colspan="4" class="muted">loading…</td></tr></tbody></table></div></section>
 <section class="panel"><h2>Events</h2><div class="scroll"><table><thead><tr><th>Time</th><th>Kind</th><th>Band</th><th>Call</th></tr></thead><tbody id="events"><tr><td colspan="4" class="muted">loading…</td></tr></tbody></table></div></section>

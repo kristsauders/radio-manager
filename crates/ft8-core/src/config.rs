@@ -17,6 +17,9 @@ pub struct Config {
     pub settle_secs: f64,
     /// Where SQLite, state.json and work files live. Default: $XDG_DATA_HOME/ft8d or ~/ft8d/data.
     pub data_dir: Option<String>,
+    /// Home maidenhead grid (4+ chars), used for decode distances.
+    /// Default FN31 (the FN31AL operating position).
+    pub home_grid: String,
 }
 
 impl Default for Config {
@@ -31,6 +34,7 @@ impl Default for Config {
             jt9_nthreads: 2,
             settle_secs: 1.0,
             data_dir: None,
+            home_grid: "FN31".to_string(),
         }
     }
 }
@@ -42,6 +46,7 @@ impl Config {
         if let Ok(v) = std::env::var("FT8D_AUDIO_DEVICE") { cfg.audio_device = v; }
         if let Ok(v) = std::env::var("FT8D_RIGCTLD_PORT") { if let Ok(p) = v.parse() { cfg.rigctld_port = p; } }
         if let Ok(v) = std::env::var("FT8D_DATA_DIR") { cfg.data_dir = Some(v); }
+        if let Ok(v) = std::env::var("FT8D_HOME_GRID") { if !v.is_empty() { cfg.home_grid = v; } }
         cfg
     }
 

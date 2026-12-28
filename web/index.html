@@ -4,37 +4,68 @@
 <title>ft8d dashboard</title>
 <style>
 :root{color-scheme:dark;--bg:#0d1117;--card:#161b22;--line:#30363d;--text:#e6edf3;--muted:#8b949e;--good:#3fb950;--warn:#d29922;--hot:#f85149;--accent:#58a6ff}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 system-ui,sans-serif}
-header{display:flex;gap:16px;align-items:baseline;flex-wrap:wrap;padding:14px 18px;border-bottom:1px solid var(--line)}
+*{box-sizing:border-box}html,body{max-width:100%;overflow-x:hidden}
+body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 system-ui,sans-serif;word-break:break-word}
+header{display:flex;gap:10px;align-items:baseline;flex-wrap:wrap;padding:12px 14px;border-bottom:1px solid var(--line)}
 h1{font-size:20px;margin:0}h2{font-size:15px;margin:0 0 10px}
-.muted{color:var(--muted)}main{padding:16px 18px;display:grid;gap:16px;max-width:1200px;margin:auto}
-.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:12px}
-.card{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:12px}
+.muted{color:var(--muted)}main{padding:14px;display:grid;gap:14px;max-width:1200px;margin:auto}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}
+.card{background:var(--card);border:2px solid var(--line);border-radius:8px;padding:10px;min-width:0}
 .card.now{border-color:var(--accent)} .card.hot{border-color:var(--hot)} .card.good{border-color:var(--good)}
-.big{font-size:26px;font-weight:700}.bar{height:8px;background:#21262d;border-radius:4px;overflow:hidden;margin:8px 0}
-.bar i{display:block;height:100%;background:var(--accent)} .card.good .bar i{background:var(--good)} .card.hot .bar i{background:var(--hot)}
-.panel{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:14px}
-table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:5px 8px;border-bottom:1px solid #21262d}
-tr.int td{color:var(--warn);font-weight:600} .pill{display:inline-block;padding:1px 8px;border-radius:10px;border:1px solid var(--line);font-size:12px}
-canvas{width:100%;height:180px;display:block} .cols{display:grid;grid-template-columns:1fr 1fr;gap:16px}
-@media(max-width:800px){.cols{grid-template-columns:1fr}}
+.badge{display:inline-block;padding:1px 8px;border-radius:10px;font-size:12px;font-weight:600;border:1px solid currentColor;white-space:nowrap}
+.card.now .badge{color:var(--accent)} .card.hot .badge{color:var(--hot)} .card.good .badge{color:var(--good)} .card .badge{color:var(--muted)}
+.big{font-size:24px;font-weight:700}.bar{height:8px;background:#21262d;border-radius:4px;overflow:hidden;margin:6px 0}
+.bar i{display:block;height:100%;background:var(--muted)} .card.good .bar i{background:var(--good)} .card.hot .bar i{background:var(--hot)}
+.panel{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:12px;min-width:0;overflow:hidden}
+.scroll{overflow-x:auto;-webkit-overflow-scrolling:touch}
+table{width:100%;min-width:560px;border-collapse:collapse}td,th{text-align:left;padding:5px 8px;border-bottom:1px solid #21262d;vertical-align:top}
+tr.int td{color:var(--warn);font-weight:600}
+.pill{display:inline-block;padding:1px 8px;border-radius:10px;border:1px solid var(--line);font-size:12px;white-space:nowrap}
+canvas{width:100%;height:180px;display:block;max-width:100%}
+.cols{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.legend{display:flex;gap:14px;flex-wrap:wrap;margin:0 0 12px}
+.legend span{display:inline-flex;align-items:center;gap:6px;font-size:13px}
+.sw{width:14px;height:14px;border-radius:3px;border:2px solid;display:inline-block;flex:none}
+select{background:var(--card);color:var(--text);border:1px solid var(--line);border-radius:6px;padding:4px 6px;max-width:100%}
+.note{font-size:13px;color:var(--muted);margin:8px 0 0}
+@media(max-width:800px){.cols{grid-template-columns:1fr}main{padding:10px}header{padding:10px}}
 </style></head><body>
 <header><h1>ft8d</h1><span id="state" class="muted">loading…</span><span id="totals" class="muted"></span></header>
 <main>
-<section><h2>Bands</h2><div id="bands" class="grid"><p class="muted">loading…</p></div></section>
-<section class="panel"><h2>Decodes per 15 s cycle (last 48)</h2><canvas id="chart" width="1100" height="180"></canvas></section>
-<div class="cols">
-<section class="panel"><h2>New stations</h2><table><thead><tr><th>Time</th><th>Call</th><th>Band</th><th></th></tr></thead><tbody id="new"><tr><td colspan="4" class="muted">loading…</td></tr></tbody></table></section>
-<section class="panel"><h2>Events</h2><table><thead><tr><th>Time</th><th>Kind</th><th>Band</th><th>Call</th></tr></thead><tbody id="events"><tr><td colspan="4" class="muted">loading…</td></tr></tbody></table></section>
+<section><h2>Bands</h2>
+<div class="legend" aria-label="Band card legend">
+  <span><span class="sw" style="border-color:var(--accent)"></span><b>Listening now</b> — daemon is on this band</span>
+  <span><span class="sw" style="border-color:var(--hot)"></span><b>Hot</b> — recent rate ≥ 6/period and ≥ 1.5× this band's own average</span>
+  <span><span class="sw" style="border-color:var(--good)"></span><b>Busy</b> — recent rate ≥ 3/period</span>
+  <span><span class="sw" style="border-color:var(--line)"></span><b>Quiet</b> — below that</span>
 </div>
-<section class="panel"><h2>Latest decodes</h2><table><thead><tr><th>Time</th><th>Band</th><th>MHz</th><th>SNR</th><th>Call</th><th>Message</th></tr></thead><tbody id="latest"><tr><td colspan="6" class="muted">loading…</td></tr></tbody></table></section>
+<p class="muted" style="margin:0 0 12px">“Recent rate” is a 50/50 blend of the last cycle and the previous score (EWMA). Hotness compares each band only to <em>its own</em> last-20-cycle average, so 20m being busier than 80m does not make it “hotter”.</p>
+<div id="bands" class="grid"><p class="muted">loading…</p></div></section>
+<section class="panel"><h2>Decodes per 15 s cycle <label class="muted">band: <select id="bandfilter"><option value="">All bands (each bar is one 15 s visit)</option></select></label></h2>
+<canvas id="chart" width="1100" height="180"></canvas>
+<p class="note">Bars are coloured by count only: red ≥ 25, green ≥ 10, blue below. Use the filter to see one band's history alone — with “All bands” the bars jump between bands as the daemon rotates.</p></section>
+<section class="panel"><h2>How each band is behaving (last hour)</h2>
+<div class="scroll"><table><thead><tr><th>Band</th><th>Recent rate</th><th>Own average</th><th>Ratio</th><th>Last visit</th><th>Gridded decodes</th><th>Median distance</th><th>Longest</th></tr></thead><tbody id="behave"><tr><td colspan="8" class="muted">loading…</td></tr></tbody></table></div>
+<p class="note">Distances are from the sender's grid square in the decode to your home grid (FN31), last hour only. “Gridded” counts decodes that carried a grid — CQ and report messages often have none.</p></section>
+<div class="cols">
+<section class="panel"><h2>New stations</h2><div class="scroll"><table><thead><tr><th>Time</th><th>Call</th><th>Band</th><th>Where / why</th></tr></thead><tbody id="new"><tr><td colspan="4" class="muted">loading…</td></tr></tbody></table></div></section>
+<section class="panel"><h2>Events</h2><div class="scroll"><table><thead><tr><th>Time</th><th>Kind</th><th>Band</th><th>Call</th></tr></thead><tbody id="events"><tr><td colspan="4" class="muted">loading…</td></tr></tbody></table></div></section>
+</div>
+<section class="panel"><h2>Latest decodes</h2><div class="scroll"><table><thead><tr><th>Time</th><th>Band</th><th>MHz</th><th>SNR</th><th>Call</th><th>Where</th><th>Distance</th><th>Message</th></tr></thead><tbody id="latest"><tr><td colspan="8" class="muted">loading…</td></tr></tbody></table></div></section>
 </main>
 <script>
 const $=id=>document.getElementById(id);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const t=s=>s?s.slice(11,19):'';
+const km=v=>v==null?'—':Math.round(v).toLocaleString()+' km';
 async function get(u){const r=await fetch(u,{cache:'no-store'});return r.ok?r.json():null}
-function cls(b){const e=b.ewma??0;return b.label===(window._now||'')?'now':(e>=15?'hot':e>=5?'good':'')}
+function statusOf(b){
+  if(b.label===(window._now||'')) return {cls:'now',label:'Listening now'};
+  const e=b.ewma??0, r=b.ratio??1;
+  if(e>=6 && r>=1.5) return {cls:'hot',label:'Hot'};
+  if(e>=3) return {cls:'good',label:'Busy'};
+  return {cls:'',label:'Quiet'};
+}
 function drawChart(cycles){
  const c=$('chart'),x=c.getContext('2d'),W=c.width,H=c.height;x.clearRect(0,0,W,H);
  const max=Math.max(10,...cycles.map(d=>d.n_decodes)),bw=W/Math.max(1,cycles.length);
@@ -43,23 +74,35 @@ function drawChart(cycles){
   if(i%6===0){x.fillStyle='#8b949e';x.font='11px system-ui';x.fillText(d.band,i*bw+2,H-6)}});
  x.fillStyle='#8b949e';x.font='11px system-ui';x.fillText('max '+max,H-6,H-6);
 }
+function whyText(d){
+  if(d.interesting) return `interesting: prefix ${esc(d.interesting_prefix||'')} = ${esc(d.why||'outside North America')} (not North America)`;
+  if(d.location) return esc(d.location)+' (prefix estimate)';
+  return '';
+}
 async function refresh(){
  const [st,bands,latest,events]=await Promise.all([get('/api/status'),get('/api/bands'),get('/api/latest?n=50'),get('/api/events?n=40')]);
  if(st){window._now=st.current_band;$('state').textContent=(st.state||'')+(st.current_band?(' · '+st.current_band+' · '+(st.freq/1e6).toFixed(4)+' MHz · dwell '+(st.dwell??'')):'');
   $('totals').textContent=(st.total_decodes??0)+' decodes stored · '+(st.new_calls_last_hour??0)+' new calls in last hour';}
  if(bands){
-  $('bands').innerHTML=bands.bands.map(b=>{const e=b.ewma??0,l=b.last_cycle||{};
-   return `<div class="card ${cls(b)}"><div>${esc(b.label)} <span class="pill">${(b.freq_hz/1e6).toFixed(4)} MHz</span></div>
+  const sel=$('bandfilter'), cur=sel.value;
+  if(sel.options.length===1) bands.bands.forEach(b=>{const o=document.createElement('option');o.value=b.label;o.textContent=b.label;sel.appendChild(o)});
+  sel.value=cur;
+  $('bands').innerHTML=bands.bands.map(b=>{const e=b.ewma??0,l=b.last_cycle||{},s=statusOf(b);
+   return `<div class="card ${s.cls}"><div>${esc(b.label)} <span class="pill">${(b.freq_hz/1e6).toFixed(4)} MHz</span> <span class="badge">${s.label}</span></div>
    <div class="big">${e?e.toFixed(1):'—'}<span style="font-size:13px;color:var(--muted)"> / period</span></div>
    <div class="bar"><i style="width:${Math.min(100,e*4)}%"></i></div>
-   <div class="muted">${l.n_decodes!==undefined?('last: '+l.n_decodes+' decodes · '+l.unique_calls+' unique · '+l.n_cq+' CQ'):'never visited'} · ${b.visits??0} visits</div></div>`}).join('');
-  drawChart(bands.recent_cycles||[]);
+   <div class="muted">${l.n_decodes!==undefined?('last: '+l.n_decodes+' decodes · '+l.unique_calls+' unique · '+l.n_cq+' CQ'):'never visited'} · ${b.visits??0} visits${b.ratio!=null?(' · '+b.ratio.toFixed(2)+'× own avg'):''}</div></div>`}).join('');
+  $('behave').innerHTML=bands.bands.map(b=>{const l=b.last_cycle||{},h=b.last_hour||{};
+   return `<tr><td><b>${esc(b.label)}</b></td><td>${b.ewma!=null?b.ewma.toFixed(1):'—'} / period</td><td>${b.baseline!=null?b.baseline.toFixed(1):'—'}</td><td>${b.ratio!=null?b.ratio.toFixed(2)+'×':'—'}</td><td>${l.utc_start?t(l.utc_start):'—'}</td><td>${h.gridded??0}</td><td>${km(h.median_km)}</td><td>${km(h.max_km)}</td></tr>`}).join('');
+  const f=sel.value;
+  drawChart(f?(bands.recent_cycles||[]).filter(d=>d.band===f):(bands.recent_cycles||[]));
  }
- if(latest) $('latest').innerHTML=latest.map(d=>`<tr class="${d.interesting?'int':''}"><td>${t(d.utc_start)}</td><td>${esc(d.band)}</td><td>${(d.freq/1e6).toFixed(4)}</td><td>${d.snr>0?'+':''}${d.snr}</td><td>${esc(d.call||'')}</td><td>${esc(d.raw)}</td></tr>`).join('')||'<tr><td colspan="6" class="muted">no decodes yet</td></tr>';
+ if(latest) $('latest').innerHTML=latest.map(d=>`<tr class="${d.interesting?'int':''}"><td>${t(d.utc_start)}</td><td>${esc(d.band)}</td><td>${(d.freq/1e6).toFixed(4)}</td><td>${d.snr>0?'+':''}${d.snr}</td><td>${esc(d.call||'')}</td><td>${whyText(d)}</td><td>${d.grid?esc(d.grid)+' · '+km(d.dist_km):'—'}</td><td>${esc(d.raw)}</td></tr>`).join('')||'<tr><td colspan="8" class="muted">no decodes yet</td></tr>';
  if(events){
-  $('new').innerHTML=events.filter(e=>e.kind==='first_seen').slice(0,15).map(e=>`<tr class="${e.interesting?'int':''}"><td>${t(e.utc)}</td><td>${esc(e.call||'')}</td><td>${esc(e.band)}</td><td>${e.interesting?'<span class="pill">interesting</span>':''}</td></tr>`).join('')||'<tr><td colspan="4" class="muted">no new stations yet</td></tr>';
+  $('new').innerHTML=events.filter(e=>e.kind==='first_seen').slice(0,15).map(e=>`<tr class="${e.interesting?'int':''}"><td>${t(e.utc)}</td><td>${esc(e.call||'')}</td><td>${esc(e.band)}</td><td>${whyText(e)}</td></tr>`).join('')||'<tr><td colspan="4" class="muted">no new stations yet</td></tr>';
   $('events').innerHTML=events.slice(0,15).map(e=>`<tr class="${e.interesting?'int':''}"><td>${t(e.utc)}</td><td>${esc(e.kind)}</td><td>${esc(e.band)}</td><td>${esc(e.call||esc(e.detail||''))}</td></tr>`).join('')||'<tr><td colspan="4" class="muted">no events yet</td></tr>';
  }
 }
+$('bandfilter').addEventListener('change',refresh);
 refresh(); setInterval(refresh,10000);
 </script></body></html>

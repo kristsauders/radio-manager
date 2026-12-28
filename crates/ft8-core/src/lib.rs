@@ -12,5 +12,5 @@ pub mod station;
 
 pub use band::{Band, BandScore, RotationPolicy, BANDS, choose_band, in_window};
 pub use config::Config;
-pub use decode::{Decode, first_call, parse_jt9_output};
-pub use station::{is_interesting, prefix_of};
+pub use decode::{distance_km, grid_of, grid_to_latlon, Decode, first_call, parse_jt9_output};
+pub use station::{interesting_prefix, is_interesting, location_of, prefix_of, why_interesting};

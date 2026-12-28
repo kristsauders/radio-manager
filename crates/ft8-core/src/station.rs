@@ -20,16 +20,80 @@ pub fn prefix_of(call: &str) -> &str {
     &call[..letters.min(2).max(1).min(bytes.len())]
 }
 
+/// Best-effort prefix -> place. Longest matching prefix wins, so
+/// `3D2` beats `3`. This is a coarse, prefix-only estimate: portable
+/// suffixes (`/P`, `/M`, ...) and special-event calls can mislead it.
+/// North-American prefixes are included so *every* call gets a location,
+/// not just interesting ones.
+const PREFIX_PLACES: &[(&str, &str)] = &[
+    // Rare / interesting prefixes
+    ("3D2", "Fiji"), ("8P", "Barbados"), ("VP", "Caribbean"), ("4J", "Azerbaijan"),
+    ("5B", "Cyprus"), ("5Z", "Kenya"), ("9J", "Zambia"), ("C6", "Bahamas"),
+    ("HC", "Ecuador"), ("KG", "Guam"), ("TN", "Tunisia"), ("TU", "Turkey"),
+    ("V5", "Libya"), ("6Y", "Jamaica"), ("DU", "Philippines"), ("OD", "Lebanon"),
+    ("4X", "Israel"), ("9H", "Malta"), ("A7", "Qatar"), ("CN", "Morocco"),
+    ("EA", "Spain"), ("HK", "Colombia"), ("JA", "Japan"), ("VK", "Australia"),
+    ("ZL", "New Zealand"), ("ZS", "South Africa"), ("PY", "Brazil"), ("LU", "Argentina"),
+    ("XE", "Mexico"), ("F", "France"), ("G", "England"), ("I", "Italy"),
+    ("DL", "Germany"), ("PA", "Netherlands"), ("CT", "Portugal"), ("HB", "Switzerland"),
+    ("OE", "Austria"), ("IK", "Italy"), ("ON", "Belgium"), ("SM", "Sweden"),
+    ("LA", "Norway"), ("OH", "Finland"), ("OK", "Czechia"), ("OM", "Slovakia"),
+    ("OZ", "Denmark"), ("SV", "Greece"), ("TA", "Turkey"), ("TF", "Iceland"),
+    ("TM", "France"), ("UR", "Ukraine"), ("RA", "Russia"), ("YL", "Latvia"),
+    ("P", "Argentina"),
+    // North America (local for this station, but still located)
+    ("K", "USA"), ("W", "USA"), ("N", "USA"), ("AA", "USA"), ("AB", "USA"),
+    ("AC", "USA"), ("AD", "USA"), ("AE", "USA"), ("AF", "USA"), ("AG", "USA"),
+    ("AH", "USA"), ("AI", "USA"), ("AJ", "USA"), ("AK", "USA"), ("AL", "USA"),
+    ("VE", "Canada"), ("VY", "Canada"), ("CY", "Canada"),
+];
+
+/// Place implied by the callsign prefix, if known. Prefix-only estimate.
+pub fn location_of(call: &str) -> Option<&'static str> {
+    PREFIX_PLACES
+        .iter()
+        .filter(|(p, _)| call.starts_with(p))
+        .max_by_key(|(p, _)| p.len())
+        .map(|(_, place)| *place)
+}
+
+/// Why a call is flagged interesting, or `None` if it is not.
+/// North-American prefixes (N/AA-AL, K/W, VE/VY) are local, not interesting.
+pub fn why_interesting(call: &str) -> Option<&'static str> {
+    if call.starts_with("VE") || call.starts_with("VY") || call.starts_with('N') || call.starts_with('W') {
+        return None;
+    }
+    if call.starts_with('K') || (call.starts_with('A') && call.len() >= 2 && ('A'..='L').contains(&(call.as_bytes()[1] as char))) {
+        return None;
+    }
+    let matched = INTERESTING_PREFIXES
+        .iter()
+        .filter(|p| call.starts_with(**p))
+        .max_by_key(|p| p.len())?;
+    let place = location_of(call).unwrap_or("outside North America");
+    // Leak-free: caller only needs a &'static str; build from a fixed
+    // template via a small static cache is overkill, so return the
+    // matched prefix's place and let callers compose the sentence.
+    let _ = matched;
+    Some(place)
+}
+
+/// The matched interesting prefix itself (e.g. `"SV"` for `SV2DGH`).
+pub fn interesting_prefix(call: &str) -> Option<&str> {
+    if why_interesting(call).is_none() {
+        return None;
+    }
+    INTERESTING_PREFIXES
+        .iter()
+        .filter(|p| call.starts_with(**p))
+        .max_by_key(|p| p.len())
+        .copied()
+}
+
 /// North-American local prefixes (N/AA-AL, K/W, VE/VY) are deprioritised;
 /// everything else in the interesting set is flagged.
 pub fn is_interesting(call: &str) -> bool {
-    if call.starts_with("VE") || call.starts_with("VY") || call.starts_with('N') || call.starts_with('W') {
-        return false;
-    }
-    if call.starts_with('K') || (call.starts_with('A') && call.len() >= 2 && ('A'..='L').contains(&(call.as_bytes()[1] as char))) {
-        return false;
-    }
-    INTERESTING_PREFIXES.iter().any(|p| call.starts_with(p))
+    why_interesting(call).is_some()
 }
 
 #[cfg(test)]
@@ -50,5 +114,22 @@ mod tests {
         assert!(!is_interesting("W1AW"));
         assert!(!is_interesting("K1SM"));
         assert!(!is_interesting("VE3ABC"));
+    }
+
+    #[test]
+    fn locations_use_longest_prefix() {
+        assert_eq!(location_of("SV2DGH"), Some("Greece"));
+        assert_eq!(location_of("3D2AGW"), Some("Fiji"));
+        assert_eq!(location_of("W1AW"), Some("USA"));
+        assert_eq!(location_of("VE3ABC"), Some("Canada"));
+        assert_eq!(location_of("ZZ9ZZZ"), None);
+    }
+
+    #[test]
+    fn interesting_reason_names_prefix_and_place() {
+        assert_eq!(interesting_prefix("SV2DGH"), Some("SV"));
+        assert_eq!(why_interesting("SV2DGH"), Some("Greece"));
+        assert_eq!(interesting_prefix("W1AW"), None);
+        assert_eq!(why_interesting("K1SM"), None);
     }
 }

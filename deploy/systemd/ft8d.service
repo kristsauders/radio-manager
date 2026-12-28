@@ -1,0 +1,16 @@
+[Unit]
+Description=FT8 monitor for IC-7300 (rigctld + jt9, Rust)
+After=network.target sound.target
+
+[Service]
+Type=simple
+ExecStart=%h/ft8d/target/release/ft8d daemon
+WorkingDirectory=%h/ft8d
+Restart=on-failure
+RestartSec=10
+Nice=10
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target

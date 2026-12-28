@@ -29,13 +29,12 @@ future boundary would skip every other period.
 
 - `rigctld -m 3073 -r /dev/ttyUSB0 -s 115200 -t 4532 -T 127.0.0.1`.
 - `F <freq>` answers `RPRT 0` in ~50 ms.
-- `M PKTUSB` never gets a reply and desyncs the stream (the following
-  `f` returns `RPRT -1`). It is therefore sent once at startup,
-  fire-and-forget; the IC-7300 keeps PKTUSB across frequency changes.
-  Only a failed `F` is fatal.
-- The Python prototype in `~/ft8-monitor/` hit the same quirks and
-  tolerated them by ignoring the mode reply; ft8d keeps the intent
-  but removes the per-tune hang.
+- `M PKTUSB` alone never gets a reply and desyncs the stream (the
+  following `f` returns `RPRT -1`). With the width argument,
+  `M PKTUSB 2700` answers `RPRT 0` cleanly, so tune re-asserts
+  frequency, mode and filter width every cycle. A manual change
+  while the daemon runs is corrected within 15 s; stop the service
+  to use the radio exclusively. Only a failed `F` is fatal.
 
 ## Rotation
 

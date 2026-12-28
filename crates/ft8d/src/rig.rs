@@ -29,14 +29,6 @@ impl Rig {
             match TcpStream::connect(("127.0.0.1", cfg.rigctld_port)) {
                 Ok(s) => {
                     s.set_read_timeout(Some(Duration::from_secs(5))).ok();
-                    // Set PKTUSB once, fire-and-forget: rigctld never
-                    // replies to "M PKTUSB", and reading for a reply
-                    // desyncs later commands. The radio keeps the mode
-                    // across frequency changes.
-                    if let Ok(mut w) = s.try_clone() {
-                        let _ = w.write_all(b"M PKTUSB\n");
-                        std::thread::sleep(Duration::from_millis(200));
-                    }
                     rig.stream = Some(s);
                     return Ok(rig);
                 }
@@ -71,10 +63,13 @@ impl Rig {
     }
 
     pub fn tune(&mut self, freq_hz: u32) -> Result<String, String> {
-        // Only set the frequency. "M PKTUSB" hangs rigctld (no reply) and
-        // desyncs the stream, so it is sent once at startup only; the
-        // IC-7300 keeps PKTUSB across frequency changes.
+        // Re-assert frequency, mode and filter width every cycle, so a
+        // manual change while the daemon runs is corrected within 15 s.
+        // "M PKTUSB" alone never replies and desyncs the stream; with the
+        // width argument ("M PKTUSB 2700") it answers RPRT 0 cleanly.
+        // Only a failed frequency set is fatal.
         self.cmd(&format!("F {freq_hz}"))?;
+        let _ = self.cmd_timeout("M PKTUSB 2700", Duration::from_millis(1000));
         Ok(self.cmd_timeout("f", Duration::from_millis(500)).unwrap_or_default())
     }
 

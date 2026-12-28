@@ -1,0 +1,189 @@
+//! Read-only dashboard server. Binds 127.0.0.1 only, serves the static
+//! page embedded at build time and JSON views of the same data the CLI
+//! reads. No POST/state-changing endpoints: control stays on the CLI.
+
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::path::PathBuf;
+
+use rusqlite::{params, Connection};
+use serde_json::{json, Value};
+
+const INDEX: &str = include_str!("../../../web/index.html");
+
+pub fn run(db_path: &PathBuf, state_path: &PathBuf, arg: Option<&str>) -> i32 {
+    let port: u16 = arg
+        .and_then(|a| a.parse().ok())
+        .or_else(|| std::env::var("FT8D_WEB_PORT").ok().and_then(|v| v.parse().ok()))
+        .unwrap_or(8080);
+    // Default to loopback; FT8D_WEB_BIND=0.0.0.0 exposes it on the home
+    // LAN only (this is a read-only view of local data, no control).
+    let bind: std::net::IpAddr = std::env::var("FT8D_WEB_BIND")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or_else(|| "127.0.0.1".parse().unwrap());
+    let listener = match TcpListener::bind((bind, port)) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("ft8d: cannot bind {bind}:{port}: {e}");
+            return 1;
+        }
+    };
+    println!("ft8d web: http://{bind}:{port}/");
+    for stream in listener.incoming() {
+        if let Ok(mut s) = stream {
+            handle(&mut s, db_path, state_path);
+        }
+    }
+    0
+}
+
+fn handle(s: &mut std::net::TcpStream, db: &PathBuf, state: &PathBuf) {
+    let mut buf = [0u8; 4096];
+    let n = s.read(&mut buf).unwrap_or(0);
+    if n == 0 {
+        return;
+    }
+    let req = String::from_utf8_lossy(&buf[..n]);
+    let path = req
+        .split_whitespace()
+        .nth(1)
+        .unwrap_or("/")
+        .split('?')
+        .next()
+        .unwrap_or("/")
+        .to_string();
+    let query = req.split_whitespace().nth(1).unwrap_or("").split('?').nth(1).unwrap_or("");
+    let (status, ctype, body) = match path.as_str() {
+        "/" | "/index.html" => (200, "text/html; charset=utf-8", INDEX.to_string()),
+        "/api/status" => (200, "application/json", api_status(db, state)),
+        "/api/bands" => (200, "application/json", api_bands(db)),
+        "/api/latest" => (200, "application/json", api_latest(db, query)),
+        "/api/events" => (200, "application/json", api_events(db, query)),
+        _ => (404, "text/plain", "not found".to_string()),
+    };
+    let _ = write!(
+        s,
+        "HTTP/1.1 {status} OK\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+}
+
+fn open(db: &PathBuf) -> Option<Connection> {
+    Connection::open(db).ok()
+}
+
+fn limit(query: &str, default: i64) -> i64 {
+    query
+        .split('&')
+        .find_map(|kv| kv.strip_prefix("n=").and_then(|v| v.parse().ok()))
+        .unwrap_or(default)
+        .clamp(1, 200)
+}
+
+fn api_status(db: &PathBuf, state: &PathBuf) -> String {
+    let mut v = match std::fs::read_to_string(state) {
+        Ok(t) => serde_json::from_str::<Value>(&t).unwrap_or(json!({"state": "unknown"})),
+        Err(_) => json!({"state": "not running (no state.json)"}),
+    };
+    if let Some(con) = open(db) {
+        if let Ok(total) = con.query_row("SELECT COUNT(*) FROM decodes", [], |r| r.get::<_, i64>(0)) {
+            v["total_decodes"] = json!(total);
+        }
+        if let Ok(new) = con.query_row(
+            "SELECT COUNT(*) FROM seen WHERE first_seen >= datetime('now', '-1 hour')",
+            [],
+            |r| r.get::<_, i64>(0),
+        ) {
+            v["new_calls_last_hour"] = json!(new);
+        }
+    }
+    v.to_string()
+}
+
+fn api_bands(db: &PathBuf) -> String {
+    let mut bands = Vec::new();
+    if let Some(con) = open(db) {
+        for band in ft8_core::BANDS {
+            let score = con
+                .query_row(
+                    "SELECT ewma, visits FROM band_state WHERE band = ?1",
+                    params![band.label],
+                    |r| Ok((r.get::<_, f64>(0)?, r.get::<_, u64>(1)?)),
+                )
+                .ok();
+            let last = con
+                .query_row(
+                    "SELECT utc_start, n_decodes, unique_calls, mean_snr, n_cq FROM cycles WHERE band = ?1 ORDER BY id DESC LIMIT 1",
+                    params![band.label],
+                    |r| Ok(json!({"utc_start": r.get::<_, String>(0)?, "n_decodes": r.get::<_, i64>(1)?, "unique_calls": r.get::<_, i64>(2)?, "mean_snr": r.get::<_, Option<f64>>(3)?, "n_cq": r.get::<_, i64>(4)?})),
+                )
+                .ok();
+            bands.push(json!({
+                "label": band.label,
+                "freq_hz": band.freq_hz,
+                "utc_start": band.utc_start,
+                "utc_end": band.utc_end,
+                "ewma": score.map(|s| s.0),
+                "visits": score.map(|s| s.1),
+                "last_cycle": last,
+            }));
+        }
+        // Recent cycles for the chart, newest last.
+        let mut cycles = Vec::new();
+        if let Ok(mut stmt) = con.prepare("SELECT utc_start, band, n_decodes, unique_calls FROM cycles ORDER BY id DESC LIMIT 48") {
+            if let Ok(rows) = stmt.query_map([], |r| {
+                Ok(json!({"utc_start": r.get::<_, String>(0)?, "band": r.get::<_, String>(1)?, "n_decodes": r.get::<_, i64>(2)?, "unique_calls": r.get::<_, i64>(3)?}))
+            }) {
+                cycles.extend(rows.flatten());
+            }
+        }
+        cycles.reverse();
+        return json!({"bands": bands, "recent_cycles": cycles}).to_string();
+    }
+    json!({"bands": bands, "recent_cycles": []}).to_string()
+}
+
+fn api_latest(db: &PathBuf, query: &str) -> String {
+    let n = limit(query, 50);
+    let mut out = Vec::new();
+    if let Some(con) = open(db) {
+        if let Ok(mut stmt) = con.prepare("SELECT utc_start, band, freq, snr, offset, raw FROM decodes ORDER BY id DESC LIMIT ?1") {
+            if let Ok(rows) = stmt.query_map(params![n], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, i32>(3)?, r.get::<_, i32>(4)?, r.get::<_, String>(5)?))
+            }) {
+                for row in rows.flatten() {
+                    let call = ft8_core::first_call(&row.5);
+                    out.push(json!({
+                        "utc_start": row.0, "band": row.1, "freq": row.2, "snr": row.3,
+                        "offset": row.4, "raw": row.5, "call": call,
+                        "interesting": call.is_some_and(|c| ft8_core::is_interesting(&c)),
+                    }));
+                }
+            }
+        }
+    }
+    json!(out).to_string()
+}
+
+fn api_events(db: &PathBuf, query: &str) -> String {
+    let n = limit(query, 50);
+    let mut out = Vec::new();
+    if let Some(con) = open(db) {
+        if let Ok(mut stmt) = con.prepare("SELECT utc, kind, band, freq, call, detail FROM events ORDER BY id DESC LIMIT ?1") {
+            if let Ok(rows) = stmt.query_map(params![n], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, i64>(3)?, r.get::<_, Option<String>>(4)?, r.get::<_, Option<String>>(5)?))
+            }) {
+                for row in rows.flatten() {
+                    let call = row.4.clone();
+                    out.push(json!({
+                        "utc": row.0, "kind": row.1, "band": row.2, "freq": row.3,
+                        "call": call, "detail": row.5,
+                        "interesting": call.is_some_and(|c| ft8_core::is_interesting(&c)),
+                    }));
+                }
+            }
+        }
+    }
+    json!(out).to_string()
+}

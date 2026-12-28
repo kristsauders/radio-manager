@@ -6,7 +6,7 @@ use std::process::Command;
 use rusqlite::{params, Connection};
 
 pub fn usage() -> i32 {
-    println!("usage: ft8d <daemon|start|stop|status|latest [n]|events [n]|bands|pause|resume|tune <freq_hz>>");
+    println!("usage: ft8d <daemon|web [port]|start|stop|status|latest [n]|events [n]|bands|pause|resume|tune <freq_hz>>");
     0
 }
 

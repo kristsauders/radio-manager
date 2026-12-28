@@ -8,6 +8,7 @@ mod capture;
 mod cli;
 mod rig;
 mod store;
+mod web;
 
 use std::path::PathBuf;
 
@@ -24,6 +25,7 @@ fn main() {
     let arg = args.next();
     let exit = match cmd.as_str() {
         "daemon" => daemon::run(&cfg, &data_dir, &db_path, &state_path, &control_path),
+        "web" => web::run(&db_path, &state_path, arg.as_deref()),
         "status" => cli::status(&db_path, &state_path),
         "latest" => cli::latest(&db_path, arg.as_deref()),
         "events" => cli::events(&db_path, arg.as_deref()),

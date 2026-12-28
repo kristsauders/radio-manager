@@ -1,0 +1,17 @@
+[Unit]
+Description=ft8d dashboard (read-only, home LAN)
+After=network.target ft8d.service
+
+[Service]
+Type=simple
+ExecStart=%h/ft8d/target/release/ft8d web 8080
+WorkingDirectory=%h/ft8d
+Environment=FT8D_WEB_BIND=0.0.0.0
+Restart=on-failure
+RestartSec=5
+Nice=10
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target

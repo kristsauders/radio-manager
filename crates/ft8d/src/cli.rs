@@ -6,7 +6,7 @@ use std::process::Command;
 use rusqlite::{params, Connection};
 
 pub fn usage() -> i32 {
-    println!("usage: ft8d <daemon|web [port]|start|stop|status|latest [n]|events [n]|bands|pause|resume|tune <freq_hz>>");
+    println!("usage: ft8d <daemon|web [port]|start|stop|status|latest [n]|events [n]|bands|import|worked|pause|resume|tune <freq_hz>>");
     0
 }
 
@@ -69,6 +69,46 @@ pub fn events(db: &PathBuf, arg: Option<&str>) -> i32 {
                 }
             }
         }
+    }
+    0
+}
+
+pub fn import_adif(cfg: &ft8_core::Config, db: &PathBuf) -> i32 {
+    let mut store = match crate::store::Store::open(db, &cfg.my_calls) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("ft8d: cannot open db: {e}");
+            return 1;
+        }
+    };
+    for src in &cfg.adif_sources {
+        let st = store.import_adif(src);
+        if st.skipped_unchanged {
+            println!("{}: unchanged, skipped", st.path);
+        } else if let Some(err) = &st.error {
+            println!("{}: ERROR {err}", st.path);
+        } else {
+            println!(
+                "{}: {} qsos, +{} calls +{} grids +{} countries",
+                st.path, st.qsos, st.added_calls, st.added_grids, st.added_countries
+            );
+        }
+    }
+    let (calls, grids, countries) = store.worked_counts();
+    println!("worked set: {calls} calls, {grids} grids, {countries} countries");
+    0
+}
+
+pub fn worked(db: &PathBuf) -> i32 {
+    if let Ok(store) = crate::store::Store::open(db, &[]) {
+        let (calls, grids, countries) = store.worked_counts();
+        println!("worked set: {calls} calls, {grids} grids, {countries} countries");
+        for row in store.adif_source_rows() {
+            println!("  {row}");
+        }
+    } else {
+        eprintln!("ft8d: cannot open db");
+        return 1;
     }
     0
 }

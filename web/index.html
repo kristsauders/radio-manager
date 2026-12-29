@@ -50,7 +50,7 @@ select{background:var(--card);color:var(--text);border:1px solid var(--line);bor
 <section class="panel"><h2>New stations</h2><div class="scroll"><table><thead><tr><th>Time</th><th>Call</th><th>Band</th><th>Where / why</th></tr></thead><tbody id="new"><tr><td colspan="4" class="muted">loading…</td></tr></tbody></table></div></section>
 <section class="panel"><h2>Events</h2><div class="scroll"><table><thead><tr><th>Time</th><th>Kind</th><th>Band</th><th>Call</th></tr></thead><tbody id="events"><tr><td colspan="4" class="muted">loading…</td></tr></tbody></table></div></section>
 </div>
-<section class="panel"><h2>Latest decodes</h2><div class="scroll"><table><thead><tr><th>Time</th><th>Band</th><th>MHz</th><th>SNR</th><th>Call</th><th>Where</th><th>Distance</th><th>Message</th></tr></thead><tbody id="latest"><tr><td colspan="8" class="muted">loading…</td></tr></tbody></table></div></section>
+<section class="panel"><h2>Latest decodes</h2><div class="scroll"><table><thead><tr><th>Time</th><th>Band</th><th>MHz</th><th>SNR</th><th>Call</th><th>New?</th><th>Where</th><th>Distance</th><th>Message</th></tr></thead><tbody id="latest"><tr><td colspan="9" class="muted">loading…</td></tr></tbody></table></div></section>
 </main>
 <script>
 const $=id=>document.getElementById(id);
@@ -96,9 +96,9 @@ async function refresh(){
   const f=sel.value;
   drawChart(f?(bands.recent_cycles||[]).filter(d=>d.band===f):(bands.recent_cycles||[]));
  }
- if(latest) $('latest').innerHTML=latest.map(d=>`<tr class="${d.interesting?'int':''}"><td>${t(d.utc_start)}</td><td>${esc(d.band)}</td><td>${(d.freq/1e6).toFixed(4)}</td><td>${d.snr>0?'+':''}${d.snr}</td><td>${esc(d.call||'')}</td><td>${whyText(d)}</td><td>${d.grid?esc(d.grid)+' · '+km(d.dist_km):'—'}</td><td>${esc(d.raw)}</td></tr>`).join('')||'<tr><td colspan="8" class="muted">no decodes yet</td></tr>';
+ if(latest) $('latest').innerHTML=latest.map(d=>`<tr class="${d.interesting||d.new_country||d.new_grid?'int':''}"><td>${t(d.utc_start)}</td><td>${esc(d.band)}</td><td>${(d.freq/1e6).toFixed(4)}</td><td>${d.snr>0?'+':''}${d.snr}</td><td>${esc(d.call||'')}</td><td>${d.new_country?'new country':d.new_grid?'new grid':d.new_call?'new call':''}</td><td>${whyText(d)}</td><td>${d.grid?esc(d.grid)+' · '+km(d.dist_km):'—'}</td><td>${esc(d.raw)}</td></tr>`).join('')||'<tr><td colspan="8" class="muted">no decodes yet</td></tr>';
  if(events){
-  $('new').innerHTML=events.filter(e=>e.kind==='first_seen').slice(0,15).map(e=>`<tr class="${e.interesting?'int':''}"><td>${t(e.utc)}</td><td>${esc(e.call||'')}</td><td>${esc(e.band)}</td><td>${whyText(e)}</td></tr>`).join('')||'<tr><td colspan="4" class="muted">no new stations yet</td></tr>';
+  $('new').innerHTML=events.filter(e=>e.kind==='first_seen'||e.kind.startsWith('new_')).slice(0,15).map(e=>`<tr class="${e.interesting||e.kind.startsWith('new_')?'int':''}"><td>${t(e.utc)}</td><td>${esc(e.call||'')}</td><td>${esc(e.band)}</td><td>${e.kind.startsWith('new_')?esc(e.detail||e.kind):whyText(e)}</td></tr>`).join('')||'<tr><td colspan="4" class="muted">no new stations yet</td></tr>';
   $('events').innerHTML=events.slice(0,15).map(e=>`<tr class="${e.interesting?'int':''}"><td>${t(e.utc)}</td><td>${esc(e.kind)}</td><td>${esc(e.band)}</td><td>${esc(e.call||esc(e.detail||''))}</td></tr>`).join('')||'<tr><td colspan="4" class="muted">no events yet</td></tr>';
  }
 }

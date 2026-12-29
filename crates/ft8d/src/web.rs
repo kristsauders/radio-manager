@@ -60,6 +60,7 @@ fn handle(s: &mut std::net::TcpStream, db: &PathBuf, state: &PathBuf, home_grid:
         "/api/bands" => (200, "application/json", api_bands(db, home_grid)),
         "/api/latest" => (200, "application/json", api_latest(db, query, home_grid)),
         "/api/events" => (200, "application/json", api_events(db, query)),
+        "/api/worked" => (200, "application/json", api_worked(db)),
         _ => (404, "text/plain", "not found".to_string()),
     };
     let _ = write!(
@@ -195,6 +196,7 @@ fn api_bands(db: &PathBuf, home_grid: &str) -> String {
 fn api_latest(db: &PathBuf, query: &str, home_grid: &str) -> String {
     let n = limit(query, 50);
     let mut out = Vec::new();
+    let worked = crate::store::Store::open(db, &[]).ok().map(|s| s.worked_set());
     if let Some(con) = open(db) {
         if let Ok(mut stmt) = con.prepare("SELECT utc_start, band, freq, snr, offset, raw FROM decodes ORDER BY id DESC LIMIT ?1") {
             if let Ok(rows) = stmt.query_map(params![n], |r| {
@@ -207,6 +209,9 @@ fn api_latest(db: &PathBuf, query: &str, home_grid: &str) -> String {
                         .as_deref()
                         .and_then(ft8_core::grid_to_latlon)
                         .and_then(|ll| ft8_core::grid_to_latlon(home_grid).map(|h| ft8_core::distance_km(h, ll)));
+                    let nov = worked
+                        .as_ref()
+                        .and_then(|w| call.as_deref().map(|c| ft8_core::novelty_for(w, c, grid.as_deref())));
                     out.push(json!({
                         "utc_start": row.0, "band": row.1, "freq": row.2, "snr": row.3,
                         "offset": row.4, "raw": row.5, "call": call,
@@ -215,12 +220,27 @@ fn api_latest(db: &PathBuf, query: &str, home_grid: &str) -> String {
                         "why": call.as_deref().and_then(ft8_core::why_interesting),
                         "location": call.as_deref().and_then(ft8_core::location_of),
                         "grid": grid, "dist_km": dist_km,
+                        "new_call": nov.map(|x| x.new_call).unwrap_or(false),
+                        "new_grid": nov.map(|x| x.new_grid).unwrap_or(false),
+                        "new_country": nov.map(|x| x.new_country).unwrap_or(false),
+                        "new_label": nov.map(|x| x.label()).unwrap_or(""),
                     }));
                 }
             }
         }
     }
     json!(out).to_string()
+}
+
+fn api_worked(db: &PathBuf) -> String {
+    match crate::store::Store::open(db, &[]) {
+        Ok(store) => {
+            let (calls, grids, countries) = store.worked_counts();
+            json!({"calls": calls, "grids": grids, "countries": countries,
+                   "sources": store.adif_source_rows()}).to_string()
+        }
+        Err(_) => json!({"error": "cannot open db"}).to_string(),
+    }
 }
 
 fn api_events(db: &PathBuf, query: &str) -> String {

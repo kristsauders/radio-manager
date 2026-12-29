@@ -30,6 +30,8 @@ fn main() {
         "latest" => cli::latest(&db_path, arg.as_deref()),
         "events" => cli::events(&db_path, arg.as_deref()),
         "bands" => cli::bands(&db_path),
+        "import" => cli::import_adif(&cfg, &db_path),
+        "worked" => cli::worked(&db_path),
         "pause" => write_control(&control_path, "pause", None),
         "resume" => write_control(&control_path, "resume", None),
         "stop" => write_control(&control_path, "stop", None),
@@ -112,7 +114,7 @@ mod daemon {
                 return 1;
             }
         };
-        let mut store = match store::Store::open(db_path) {
+        let mut store = match store::Store::open(db_path, &cfg.my_calls) {
             Ok(s) => s,
             Err(e) => {
                 eprintln!("ft8d: cannot open db: {e}");
@@ -124,8 +126,26 @@ mod daemon {
         let mut dwell: u32 = 0;
         let mut last_start: Option<f64> = None;
         let policy = RotationPolicy::default();
-
+        // Periodic ADIF import: at startup, then every adif_import_secs.
+        let mut last_import: Option<f64> = None;
         while st.running {
+            let now = epoch_now();
+            if last_import.is_none() || now - last_import.unwrap() >= cfg.adif_import_secs as f64 {
+                for src in &cfg.adif_sources {
+                    let st2 = store.import_adif(src);
+                    if st2.skipped_unchanged {
+                        eprintln!("ft8d: adif import unchanged: {}", st2.path);
+                    } else if let Some(err) = &st2.error {
+                        eprintln!("ft8d: adif import {} failed: {err}", st2.path);
+                    } else {
+                        eprintln!(
+                            "ft8d: adif import {}: {} qsos, +{} calls +{} grids +{} countries",
+                            st2.path, st2.qsos, st2.added_calls, st2.added_grids, st2.added_countries
+                        );
+                    }
+                }
+                last_import = Some(now);
+            }
             poll_control(control_path, &mut st);
             if st.paused {
                 write_state(state_path, serde_json::json!({"state": "paused", "ts": chrono_free_ts()}));

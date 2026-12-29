@@ -49,8 +49,35 @@ impl Store {
              CREATE TABLE IF NOT EXISTS worked_countries(country TEXT PRIMARY KEY, source TEXT, first_imported TEXT);
              CREATE TABLE IF NOT EXISTS adif_sources(
                 path TEXT PRIMARY KEY, mtime_ns INTEGER, size INTEGER, qsos INTEGER,
-                last_import TEXT, error TEXT);",
+                last_import TEXT, error TEXT);
+              CREATE TABLE IF NOT EXISTS tx_attempts(
+                 id INTEGER PRIMARY KEY, started_utc TEXT, target TEXT, band TEXT,
+                 freq_hz INTEGER, outcome TEXT, reason TEXT, n_slots INTEGER);
+              CREATE TABLE IF NOT EXISTS tx_suppression(
+                 call TEXT PRIMARY KEY, kind TEXT, until_utc TEXT, reason TEXT);
+              CREATE TABLE IF NOT EXISTS tx_audit(
+                 id INTEGER PRIMARY KEY, utc_start TEXT, target TEXT, offset INTEGER,
+                 text TEXT, power REAL, busy_snapshot TEXT);
+              CREATE TABLE IF NOT EXISTS tx_state(key TEXT PRIMARY KEY, value TEXT);",
         )?;
+        // `cycles.kind` ('rx'/'tx') for TX-slot exclusion. Migrate
+        // pre-TX databases in place.
+        let has_kind: bool = con
+            .prepare("PRAGMA table_info(cycles)")
+            .and_then(|mut stmt| {
+                let rows = stmt.query_map([], |r| r.get::<_, String>(1))?;
+                for row in rows.flatten() {
+                    if row == "kind" { return Ok(true); }
+                }
+                Ok(false)
+            })
+            .unwrap_or(false);
+        if !has_kind {
+            let _ = con.execute("ALTER TABLE cycles ADD COLUMN kind TEXT NOT NULL DEFAULT 'rx'", []);
+        }
+        // Dry-run is the default until a later step wires TX output;
+        // CLI confirmations only ever record flags, never RF.
+        let _ = con.execute("INSERT OR IGNORE INTO tx_state(key, value) VALUES('dry_run', '1')", []);
         Ok(Self { con, my_calls: my_calls.to_vec() })
     }
 
@@ -234,8 +261,8 @@ impl Store {
         if let Some(tx) = tx.as_mut() {
             let cid = tx
                 .execute(
-                    "INSERT INTO cycles(utc_start,band,freq,n_decodes,unique_calls,mean_snr,max_snr,n_cq,decode_secs)
-                     VALUES(?1,?2,?3,?4,?5,?6,?7,?8,NULL)",
+                    "INSERT INTO cycles(utc_start,band,freq,n_decodes,unique_calls,mean_snr,max_snr,n_cq,decode_secs,kind)
+                     VALUES(?1,?2,?3,?4,?5,?6,?7,?8,NULL,'rx')",
                     params![utc, band.label, band.freq_hz, rows.len() as i64, unique.len() as i64, mean_snr, max_snr, n_cq],
                 )
                 .ok()
@@ -318,8 +345,54 @@ impl Store {
             tx.commit().ok();
         }
     }
-}
 
+    // ---- TX (dry-run storage; no RF path reads these yet) ----
+
+    pub fn tx_get(&self, key: &str) -> Option<String> {
+        self.con.query_row("SELECT value FROM tx_state WHERE key = ?1", params![key], |r| r.get(0)).ok()
+    }
+    pub fn tx_set(&self, key: &str, value: &str) -> Result<(), rusqlite::Error> {
+        self.con.execute("INSERT OR REPLACE INTO tx_state(key, value) VALUES(?1, ?2)", params![key, value])?;
+        Ok(())
+    }
+    #[allow(dead_code)] // dry-run storage; wired in step 5
+    pub fn record_tx_attempt(&self, utc: &str, target: &str, band: &str, freq_hz: u32, outcome: &str, reason: Option<&str>, n_slots: u32) -> Result<(), rusqlite::Error> {
+        self.con.execute("INSERT INTO tx_attempts(started_utc, target, band, freq_hz, outcome, reason, n_slots) VALUES(?1,?2,?3,?4,?5,?6,?7)", params![utc, target, band, freq_hz as i64, outcome, reason, n_slots as i64])?;
+        Ok(())
+    }
+    #[allow(dead_code)] // dry-run storage; wired in step 5
+    pub fn record_tx_audit(&self, utc: &str, target: &str, offset: u32, text: &str, power: Option<f64>, busy_snapshot: &str) -> Result<(), rusqlite::Error> {
+        self.con.execute("INSERT INTO tx_audit(utc_start, target, offset, text, power, busy_snapshot) VALUES(?1,?2,?3,?4,?5,?6)", params![utc, target, offset as i64, text, power, busy_snapshot])?;
+        Ok(())
+    }
+    #[allow(dead_code)] // dry-run storage; wired in step 5
+    pub fn record_tx_suppression(&self, call: &str, kind: &str, until_utc: &str, reason: &str) -> Result<(), rusqlite::Error> {
+        self.con.execute("INSERT OR REPLACE INTO tx_suppression(call, kind, until_utc, reason) VALUES(?1,?2,?3,?4)", params![call.to_ascii_uppercase(), kind, until_utc, reason])?;
+        Ok(())
+    }
+    #[allow(dead_code)] // dry-run storage; wired in step 5
+    pub fn tx_suppressed(&self, call: &str, now_utc: &str) -> bool {
+        // until_utc is ISO-8601 Z; lexicographic compare is valid.
+        self.con.query_row("SELECT COUNT(*) FROM tx_suppression WHERE call = ?1 AND until_utc > ?2", params![call.to_ascii_uppercase(), now_utc], |r| r.get::<_, i64>(0)).map(|n| n > 0).unwrap_or(false)
+    }
+    /// (attempts in last hour by UTC string, active suppressions, last attempt)
+    pub fn tx_summary(&self, since_utc: &str) -> (i64, i64, Option<String>) {
+        let attempts = self.con.query_row("SELECT COUNT(*) FROM tx_attempts WHERE started_utc >= ?1", params![since_utc], |r| r.get(0)).unwrap_or(0);
+        let suppressed = self.con.query_row("SELECT COUNT(*) FROM tx_suppression WHERE until_utc > ?1", params![since_utc], |r| r.get(0)).unwrap_or(0);
+        let last = self.con.query_row("SELECT started_utc || ' ' || target || ' ' || outcome || COALESCE(' (' || reason || ')', '') FROM tx_attempts ORDER BY id DESC LIMIT 1", [], |r| r.get(0)).ok();
+        (attempts, suppressed, last)
+    }
+    pub fn tx_log_rows(&self, n: i64) -> Vec<(String, String, i64, String, Option<f64>)> {
+        let mut out = Vec::new();
+        if let Ok(mut stmt) = self.con.prepare("SELECT utc_start, target, offset, text, power FROM tx_audit ORDER BY id DESC LIMIT ?1") {
+            if let Ok(rows) = stmt.query_map(params![n], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, String>(3)?, r.get::<_, Option<f64>>(4)?))) {
+                out.extend(rows.flatten());
+            }
+        }
+        out
+    }
+
+}
 fn expand_tilde(path: &str) -> PathBuf {
     if let Some(rest) = path.strip_prefix("~/") {
         if let Ok(home) = std::env::var("HOME") {
@@ -332,4 +405,54 @@ fn expand_tilde(path: &str) -> PathBuf {
 fn format_epoch_utc(epoch: f64) -> String {
     let (y, mo, d, h, mi, s) = super::civil_from_epoch(epoch as i64);
     format!("{y:04}-{mo:02}-{d:02}T{h:02}:{mi:02}:{s:02}Z")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn tmp_db(name: &str) -> PathBuf {
+        let mut p = std::env::temp_dir().join(format!("ft8d-test-{name}-{}", std::process::id()));
+        p.set_extension("db");
+        let _ = std::fs::remove_file(&p);
+        p
+    }
+    #[test]
+    fn tx_tables_suppression_and_reopen() {
+        let p = tmp_db("tx1");
+        {
+            let s = Store::open(&p, &["K2AKA".into()]).unwrap();
+            assert_eq!(s.tx_get("dry_run").as_deref(), Some("1"));
+            s.record_tx_attempt("2026-12-29T22:00:00Z", "W9XYZ", "20m", 14_074_000, "aborted", Some("NoReply"), 6).unwrap();
+            s.record_tx_audit("2026-12-29T22:00:00Z", "W9XYZ", 1500, "K2AKA W9XYZ FN31", Some(0.62), "busy:3").unwrap();
+            s.record_tx_suppression("W9XYZ", "failed", "2026-12-29T23:00:00Z", "no reply").unwrap();
+            assert!(s.tx_suppressed("W9XYZ", "2026-12-29T22:30:00Z"));
+            assert!(!s.tx_suppressed("W9XYZ", "2026-12-29T23:00:01Z"));
+            assert!(!s.tx_suppressed("N0CALL", "2026-12-29T22:30:00Z"));
+            let (att, supp, last) = s.tx_summary("2026-12-29T21:00:00Z");
+            assert_eq!((att, supp), (1, 1));
+            assert!(last.unwrap().contains("W9XYZ"));
+            assert_eq!(s.tx_log_rows(10).len(), 1);
+            assert_eq!(s.tx_log_rows(10)[0].3, "K2AKA W9XYZ FN31");
+            s.tx_set("tx_enable", "2026-12-29T22:00:00Z").unwrap();
+        }
+        // Reopen: migration must be idempotent, data survives.
+        let s = Store::open(&p, &[]).unwrap();
+        assert_eq!(s.tx_get("tx_enable").as_deref(), Some("2026-12-29T22:00:00Z"));
+        assert!(s.tx_suppressed("W9XYZ", "2026-12-29T22:30:00Z"));
+        let _ = std::fs::remove_file(&p);
+    }
+    #[test]
+    fn cycles_kind_migrates_from_pre_tx_schema() {
+        let p = tmp_db("tx2");
+        {
+            let con = Connection::open(&p).unwrap();
+            con.execute("CREATE TABLE cycles(id INTEGER PRIMARY KEY, utc_start TEXT, band TEXT, freq INTEGER, n_decodes INTEGER, unique_calls INTEGER, mean_snr REAL, max_snr INTEGER, n_cq INTEGER, decode_secs REAL)", []).unwrap();
+            con.execute("INSERT INTO cycles(utc_start, band) VALUES('2026-12-29T21:00:00Z', '20m')", []).unwrap();
+        }
+        let _s = Store::open(&p, &[]).unwrap();
+        let con = Connection::open(&p).unwrap();
+        let kind: String = con.query_row("SELECT kind FROM cycles WHERE id = 1", [], |r| r.get(0)).unwrap();
+        assert_eq!(kind, "rx");
+        let _ = std::fs::remove_file(&p);
+    }
 }

@@ -35,6 +35,12 @@ fn main() {
         "pause" => write_control(&control_path, "pause", None),
         "resume" => write_control(&control_path, "resume", None),
         "stop" => write_control(&control_path, "stop", None),
+        "tx-status" => cli::tx_status(&db_path),
+        "tx-log" => cli::tx_log(&db_path, arg.as_deref()),
+        "tx-enable" => cli::tx_enable(&db_path),
+        "tx-arm" => cli::tx_arm(&db_path),
+        "call" => cli::tx_call(&control_path, arg.as_deref()),
+        "stop-tx" => write_control(&control_path, "stop-tx", None),
         "tune" => match arg {
             Some(f) => write_control(&control_path, "tune", Some(f)),
             None => cli::usage(),

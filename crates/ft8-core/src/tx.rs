@@ -95,6 +95,11 @@ pub struct TxMachine {
     since_tx: u32,
     slots: u32,
     abort_reason: Option<AbortReason>,
+    /// True only when we have actually sent `73` in DONE. A `73`
+    /// received in REPORT ends the QSO without us sending one, and
+    /// must not be resent (spec §2: a station that sends `73` ends
+    /// the QSO; do not send anything more).
+    done_sent_73: bool,
 }
 
 impl TxMachine {
@@ -109,7 +114,22 @@ impl TxMachine {
             since_tx: 0,
             slots: 0,
             abort_reason: None,
+            done_sent_73: false,
         }
+    }
+
+    /// Return to Idle after a Complete/Abort so a new attempt can
+    /// start. The daemon must call this exactly once per finished
+    /// QSO; `start` refuses to run from Done/Aborted on purpose.
+    pub fn reset(&mut self) {
+        self.state = TxState::Idle;
+        self.target.clear();
+        self.target_snr = None;
+        self.tx_count = 0;
+        self.since_tx = 0;
+        self.slots = 0;
+        self.abort_reason = None;
+        self.done_sent_73 = false;
     }
 
     pub fn state(&self) -> TxState { self.state }
@@ -128,6 +148,7 @@ impl TxMachine {
         self.since_tx = 0;
         self.slots = 0;
         self.abort_reason = None;
+        self.done_sent_73 = false;
         self.transmit(&format!("{} {} {}", self.my_call, self.target, self.my_grid))
     }
 
@@ -184,6 +205,15 @@ impl TxMachine {
                     self.transmit(&format!("{} {} R{:+03}", self.my_call, self.target, r))
                 }
                 Some(MsgKind::SeventyThree) => self.abort(AbortReason::Early73),
+                // They already sent RR73, so they decoded a report
+                // we never got to send (missed step): advance, do
+                // not retry the grid (spec §4).
+                Some(MsgKind::Rr73) => {
+                    self.state = TxState::Rr73;
+                    self.tx_count = 0;
+                    self.since_tx = 0;
+                    self.transmit(&format!("{} {} RR73", self.my_call, self.target))
+                }
                 _ => self.maybe_retry_msg(format!("{} {} {}", self.my_call, self.target, self.my_grid)),
             },
             TxState::Report => match reply.map(|d| d.kind) {
@@ -196,6 +226,7 @@ impl TxMachine {
                 Some(MsgKind::SeventyThree) => {
                     // They think it is done; do not send anything more.
                     self.state = TxState::Done;
+                    self.done_sent_73 = false;
                     Action::Complete
                 }
                 _ => {
@@ -208,6 +239,7 @@ impl TxMachine {
                     self.state = TxState::Done;
                     self.tx_count = 0;
                     self.since_tx = 0;
+                    self.done_sent_73 = true;
                     self.transmit(&format!("{} {} 73", self.my_call, self.target))
                 }
                 // Missed-step recovery: they resent a report/RR73,
@@ -223,7 +255,20 @@ impl TxMachine {
                 _ => self.maybe_retry_msg(format!("{} {} RR73", self.my_call, self.target)),
             },
             TxState::Done => {
-                // Our 73 was sent last slot; a late 73 is ignored.
+                // Missed-step recovery (spec §2): if we sent 73 and
+                // they resend a report/RR73, they missed it; resend
+                // 73 within the retry budget and stay in Done. A
+                // late 73, or a QSO they ended first, is ignored.
+                if self.done_sent_73 {
+                    if matches!(reply.map(|d| d.kind), Some(MsgKind::Grid) | Some(MsgKind::Report(_)) | Some(MsgKind::Rr73)) {
+                        if self.tx_count >= MAX_TX_PER_STATE {
+                            self.state = TxState::Idle;
+                            return Action::Complete;
+                        }
+                        return self.transmit(&format!("{} {} 73", self.my_call, self.target));
+                    }
+                }
+                self.state = TxState::Idle;
                 Action::Complete
             }
             TxState::Idle | TxState::Aborted => Action::Wait,
@@ -398,6 +443,38 @@ mod tests {
         // Everything busy within 50 Hz everywhere -> None
         let full: SlotOffsets = (OFFSET_MIN_HZ..=OFFSET_MAX_HZ).step_by(6).map(|o| ("X".into(), o)).collect();
         assert_eq!(pick_offset(&[full], "W9XYZ"), None);
+    }
+
+    #[test]
+    fn rr73_in_call_advances_instead_of_retrying_grid() {
+        let mut m = TxMachine::new("K2AKA", "FN31");
+        m.start("W9XYZ", Some(-10));
+        assert_eq!(m.on_slot(&[inc("W9XYZ", MsgKind::Rr73, None)]), Action::Transmit("K2AKA W9XYZ RR73".into()));
+        assert_eq!(m.state(), TxState::Rr73);
+    }
+
+    #[test]
+    fn done_resends_73_on_missed_step_then_resets_to_idle() {
+        let mut m = TxMachine::new("K2AKA", "FN31");
+        m.start("W9XYZ", Some(-10));
+        m.on_slot(&[inc("W9XYZ", MsgKind::Grid, Some(-10))]);
+        m.on_slot(&[inc("W9XYZ", MsgKind::Rr73, None)]);
+        assert_eq!(m.on_slot(&[inc("W9XYZ", MsgKind::SeventyThree, None)]), Action::Transmit("K2AKA W9XYZ 73".into()));
+        // They missed our 73 and resent RR73: resend, stay Done.
+        assert_eq!(m.on_slot(&[inc("W9XYZ", MsgKind::Rr73, None)]), Action::Transmit("K2AKA W9XYZ 73".into()));
+        assert_eq!(m.state(), TxState::Done);
+        assert_eq!(m.on_slot(&empty()), Action::Complete);
+        assert_eq!(m.state(), TxState::Idle);
+    }
+
+    #[test]
+    fn reset_allows_a_new_attempt_after_abort() {
+        let mut m = TxMachine::new("K2AKA", "FN31");
+        m.start("W9XYZ", Some(-10));
+        assert_eq!(m.stop_tx(), Action::Abort(AbortReason::StopTx));
+        assert_eq!(m.start("N0CAL", Some(-5)), Action::Wait);
+        m.reset();
+        assert_eq!(m.start("N0CAL", Some(-5)), Action::Transmit("K2AKA N0CAL FN31".into()));
     }
 
     #[test]

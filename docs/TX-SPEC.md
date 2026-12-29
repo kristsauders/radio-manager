@@ -16,13 +16,20 @@ has already worked or recently failed.
 
 ## 1. Safety gates (all must pass before any RF)
 
-1. Explicit operator confirmation of frequency, mode (FT8 / PKTUSB),
-   filter width, and power, captured as a single confirmation record
-   (timestamp, operator, freq, power). Power is not a number ft8d
+1. Explicit operator confirmation, in two parts: (a) a session
+   enable via a new CLI command (e.g. `tx-enable`) recording the
+   approved band/frequency, mode, filter width, and the power
+   setting read from the radio at that moment, expiring after
+   1 hour; and (b) a per-QSO target selection (see §6) — ft8d never
+   starts a QSO on its own without one. Power is not a number ft8d
    sets: it reads the radio's current setting at TX time and records
    it; if the operator wants a change, they change it on the radio.
-   The gate is that a human approved this frequency/power combination
-   for this session. No TX from defaults alone.
+   If the power read at TX time differs from the session-enable
+   read, the QSO aborts and a new enable is required. No TX from
+   defaults alone. The power-read command must be verified
+   read-only against rigctld before any TX code is written (the
+   Hamlib level query for RF power is not yet confirmed; `M`/`W`
+   quirks show unverified commands can desync the stream).
 2. A `dry_run` mode (default `true`) that runs the full state machine,
    logs every would-be transmission, and sends nothing. All testing
    starts here.
@@ -59,18 +66,39 @@ Rules at every step:
   addressed to `K2AKA` (or `KE2IPN`, the operator's other callsign,
   if the operator switches).
 - Never answer two stations in the same slot.
-- Never send the same message twice in consecutive slots without a
-  reason (retry rules, §4).
+- Never send the same message in two consecutive slots. A retry
+  waits one slot (transmit in slot N, expected reply in N+1, retry
+  no earlier than N+2). This gives the target time to decode and
+  halves the collision rate with other callers.
 - Decode uncertainty: if a decode is garbled or partial (`<...>`
   fields), do not guess. Wait for a clean decode or retry/abort.
   A reply whose report field is not a plausible SNR (-30..+30) is
   treated as undecodable.
 - A station that sends `73` ends the QSO; do not send anything more.
+- Recovery from a missed step: if, in RR73 or DONE, the target
+  sends a report or `RR73` again (they missed our `RR73`/`73`),
+  resend the message for the state we are waiting in (`RR73` in
+  RR73, `73` in DONE) and stay in that state. Do not abort and do
+  not step backwards. The retry budget in §4 applies to these
+  resends too.
+- A late `73` arriving after DONE (next slot, same target) is
+  ignored; it does not reopen the QSO.
 - If the target disappears (no reply after retries), abort cleanly;
   do not chase them across bands or slots.
 - Grid/report values come only from decodes of that station. If we
   never decoded their grid, we send our own grid and await their
-  report; we never fabricate theirs.
+  report; we never fabricate theirs. A 6-character grid received
+  from the target is truncated to 4 characters for display and
+  novelty purposes, matching the monitor's existing behaviour.
+- If an incoming message addressed to us contains a report (e.g.
+  they reply with `K2AKA <CALL> -09` instead of a grid message),
+  accept it as the report for the current state and advance
+  accordingly; do not wait for a grid-only message that may never
+  come.
+- A message addressed to us with a `<...>` placeholder for the
+  target callsign is still a reply to us (we know the target from
+  context) if the state matches; a `<...>` placeholder in the
+  report field is undecodable and counts as no reply.
 - Echoes and duplicates: if a decode appears twice (duplicate slot
   boundary, decode of the same audio), treat it as one message.
   State advances on the first occurrence only.
@@ -95,12 +123,32 @@ Rules at every step:
   schedule is feasible, but TX encode + audio start must be measured
   before enabling live TX.
 - Frequency/mode/filter are re-asserted with `M PKTUSB 2700` and `F`
-  on every tune, as in RX. PTT state is verified before each TX slot
-  and released after it.
-- Late start: if the TX slot is missed by more than 2 s (tune, encode
-  or PTT failure), skip the slot and count it as a missed attempt,
-  not a transmission. A partially transmitted slot is an abort with
-  reason `tx_late`.
+  on every tune, as in RX. The rig frequency stays at the band's
+  base frequency; the TX offset is an *audio* offset only (see §9).
+  PTT state is verified before each TX slot and released after it.
+  The Hamlib PTT commands (set/query) must be verified read-only
+  against rigctld before TX code is written, for the same reason as
+  the power read in §1.
+- TX audio is 10.5 s, starting on the slot boundary, not 15 s.
+  PTT is keyed 0.5 s before the boundary (verified by measurement,
+  not assumed) and released immediately after the audio ends.
+  `aplay` runs on `hw:3,0` at 48 kHz (the device's native rate) and
+  is waited on with a 12 s timeout: if it does not exit, kill it,
+  force PTT off, and abort TX for the session. The single-threaded
+  loop cannot watchdog a hung `aplay` otherwise.
+- The encoder is a hard prerequisite: `jt9` decodes only. FT8
+  encoding (LDPC + Costas + GMSK) must be implemented in pure Rust
+  in `ft8-core` (decision in §13) and unit-tested against known
+  vectors before any live TX. No external encoder process.
+- Late start: the 4 s late-capture allowance used for RX does not
+  apply to TX. If encode + PTT + `aplay` start is not ready within
+  1 s of the boundary, skip the slot (counted as a missed attempt,
+  not a transmission). A partially transmitted slot is an abort
+  with reason `tx_late`.
+- The TX decision for a slot is made from the *previous* slot's
+  decode results, during decode of that slot, and frozen before
+  the boundary. Decodes that arrive after the freeze affect the
+  next decision only (see §9).
 - Audio underrun / device busy (e.g. a capture still open): abort
   the slot, never retry into a busy device. The USB codec is
   full-duplex capable in principle, but ft8d treats it as one path:
@@ -124,6 +172,12 @@ Rules at every step:
   calls us first.
 - No retry while a higher-priority caller is waiting (§6), and no
   retry that would exceed the hourly attempt cap (§10).
+- Maximum QSO duration: 12 slots (3 minutes) from first CALL to
+  DONE/ABORT, regardless of per-state retries. Exceeding it aborts
+  with reason `too_long`. A QSO that is making progress (a reply
+  in the expected state) resets no counter, but the 12-slot cap
+  still applies: ft8d is a monitor first, and a QSO must not pin
+  the radio indefinitely.
 - A retry is not sent in the immediately following slot if the
   target was decoded in that slot calling someone else on the same
   frequency: that means the channel is busy, not that they missed us.
@@ -133,12 +187,25 @@ Rules at every step:
 Abort (RX only, log reason) when: stop requested; radio/PTT error;
 decode of the target stops entirely; the target calls a different
 station; the target's report is unusable after retries; a new
-confirmed target supersedes (operator action only). Aborted QSOs are
+confirmed target supersedes (operator action only); the target is
+heard on a different band (they have moved; do not follow); the
+band's UTC window ends during the QSO; the QSO exceeds 12 slots
+(§4); the power read changes from the session-enable value (§1). Aborted QSOs are
 logged as incomplete, never as worked. An abort releases the radio
 to RX and frees the target queue slot.
 
 ## 6. Multiple callers calling us
 
+- Only new stations are queued (new callsign / grid / country
+  against the worked set, §10). A worked station that calls us is
+  not queued by default; the operator may select it explicitly.
+- Operator selection is a new CLI command (e.g. `call <CALL>`)
+  writing a control-file request. The daemon validates it against
+  novelty, suppression (§10), the hourly cap, and the session
+  enable (§1) before the first CALL; an invalid selection is
+  rejected with an event, not silently ignored. The callsign must
+  have been decoded in the last 3 slots on the current band, so
+  ft8d never calls a station it has lost track of.
 - Rank callers by: (1) operator-selected target, (2) new country/grid
   (novelty from the ADIF worked set), (3) interesting prefix,
   (4) strongest SNR, (5) longest waiting.
@@ -148,12 +215,18 @@ to RX and frees the target queue slot.
 - If we are mid-QSO with station A and B calls us, finish A first
   (A has priority); B is queued, not answered, and not counted as
   missed if B re-calls.
+- Control commands (`pause`, `tune`, `stop`) arriving during an
+  active QSO are deferred until DONE/ABORT, except `stop_tx` and
+  `stop` (§11). A `tune` during a QSO never retunes mid-QSO.
 - Never start a second QSO while one is active.
 - If two callers are heard in the same slot and neither is the
   operator-selected target, pick by the ranking above and record
   the other as dropped (not a failure of the station).
 - A caller that calls us twice in consecutive slots is still one
   queue entry; its waiting time updates, it does not get two slots.
+- A caller that is answered and then calls us again in the same
+  QSO (e.g. they missed our reply) stays in the same QSO's queue
+  entry; it is not a new caller and does not reset retry counts.
 
 ## 7. Logging
 
@@ -181,10 +254,18 @@ to RX and frees the target queue slot.
 
 ## 9. Choosing an open TX frequency (do not clobber)
 
-The monitor records every decode's frequency offset (waterfall
-position, Hz from the FT8 base frequency). TX frequency selection
-must use that data, not a fixed offset and not the target's
-frequency:
+The monitor records every decode's frequency offset as reported
+by `jt9` (stored in `decodes.offset`). TX frequency selection must
+use that data, not a fixed offset and not the target's frequency.
+CALIBRATION GAP: the units/origin of the `jt9` offset (Hz from the
+audio passband centre vs. from the band base frequency) are not
+yet confirmed against a known station. Before TX code is built,
+verify the offset of a known decode against the dashboard/radio,
+and define every offset in §9 in the same units as `decodes.offset`.
+The rig frequency stays at the band base frequency in all cases;
+only the audio offset changes. Until calibration is done, §9's
+numbers are placeholders in `jt9` offset units, not absolute Hz
+from the base frequency:
 
 - Candidate offsets are the standard FT8 TX sub-band, roughly
   500-2500 Hz above the base frequency (the usual 500-1500 Hz CQ
@@ -196,9 +277,16 @@ frequency:
   still transmitting there; calling on top of them is how pile-ups
   get created).
 - Prefer an offset that has been quiet for at least 3 slots and is
-  at least 100 Hz away from any decode in the last slot. Among
-  quiet offsets, prefer the middle of the calling region
-  (~1500-1800 Hz) over the edges.
+  at least 100 offset-units away from any decode in the last slot.
+  Among quiet offsets, prefer the middle of the calling region
+  over the edges. Quantise candidate offsets to 6 Hz steps (the
+  FT8 tone spacing) so ft8d never picks an offset that cannot be
+  encoded exactly; nearest quiet 6 Hz grid point wins.
+- A decode exactly at a candidate offset in the *previous* slot
+  (not the last 3) does not make it busy, but if the same station
+  is seen at that offset twice within the last 3 slots, treat it
+  as a persistent user and exclude it even if the most recent
+  slot is quiet.
 - Never transmit on an offset where a station that is actively
   working someone else was last heard. The busy set is rebuilt
   from the last 3 slots every TX decision; it is never cached
@@ -265,16 +353,61 @@ frequency:
   do not exist because we were transmitting.
 - If a `stop_tx` arrives mid-slot, it takes effect at the next
   boundary: the current transmission finishes (a half-slot is
-  worse than a full one) and no further TX occurs. This exception
-  is documented here so it is not mistaken for a bug.
+  worse than a full one) and no further TX occurs. This corrects
+  §1's "immediately": the kill switch is effective within one
+  slot (15 s), which is the fastest safe granularity, and the
+  CLI reports that behaviour. The control file is polled between
+  slots only, so there is no mid-slot race to fix.
+- A control file written twice before the poll (e.g. `pause` then
+  `resume`) is read once, last write wins (atomic rename), and the
+  intermediate state is never seen. The daemon must not accumulate
+  multiple pending commands.
 - Two targets are never active. If a second operator-selected
   target arrives while one is active, it is queued, not started.
 
-## 12. Open questions
+## 12. Performance and size constraints (small, fast Rust)
 
-- What is the operator's preferred FT8 sub-band offset range per
-  band (e.g. 500-1500 Hz CQ region only)?
-- Should ft8d ever call CQ on its own, or only answer? (Spec assumes
-  answer-only for v1.)
-- Should the 20/hour cap count only CALL entries, or also retries?
-  (Spec counts CALL entries; retries are part of the same attempt.)
+TX must not grow the tool or slow the monitor:
+
+- No new dependencies. The FT8 encoder, state machine, and offset
+  selection live in `ft8-core` (pure, no I/O); `ft8d` only spawns
+  `aplay` and talks to rigctld. No WSJT-X, no GUI, no Python, no
+  audio library.
+- No database queries in the per-slot hot path. The busy-offset set
+  is an in-memory ring buffer of the last 3 completed RX slots
+  (offsets only, capped at ~200 entries). Novelty checks use the
+  in-memory worked set refreshed by the existing periodic ADIF
+  import. The attempt cap is an in-memory deque of attempt
+  timestamps, pruned to the last hour. All three are rebuilt from
+  SQLite only at startup.
+- The state machine is pure and allocation-light: fixed state,
+  bounded retry counters, no `serde_json` per transition. Audit
+  records are appended once per TX slot, not per decode.
+- Encoding one FT8 message and resampling it must take well under
+  the ~11 s inter-slot budget left after decode (~2 s); target
+  <200 ms, measured in testing. If a resampler step is needed,
+  prefer a tiny in-process linear resample over spawning `sox`
+  per slot (process spawn + pipe was acceptable for RX, but TX
+  has a hard start-time deadline).
+- TX slots are excluded from band scoring: a TX slot is not a
+  zero-decode RX cycle. `store_cycle` (or its TX equivalent) must
+  mark TX slots so `band_state`/EWMA and the dashboard's decodes
+  chart do not treat them as dead air. This is a correctness
+  requirement, not a cosmetic one.
+- The daemon stays single-threaded (see §11). `aplay` is a child
+  process waited on with a timeout (see §3), never a thread.
+
+## 13. Open questions (remaining)
+
+- Preferred FT8 offset range per band (e.g. CQ region only)?
+  Until answered, §9's 500-2500 Hz range applies, but the offset
+  units must be calibrated first (see §9).
+- TX audio level: what `aplay` volume / radio audio setting gives
+  the right ALC? Must be set and measured once, then fixed; no
+  automatic gain control.
+- Encoder: build a pure-Rust FT8 encoder in `ft8-core`, or use an
+  existing external encoder? Decision required before any TX code;
+  the default is pure Rust (no new process, no new dependency).
+
+Confirmed 2026-12-29: no CQ calling in v1 (answer/respond only);
+retries count as part of the same attempt for the 20/hour cap.

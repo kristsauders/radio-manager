@@ -34,8 +34,12 @@ has already worked or recently failed.
    logs every would-be transmission, and sends nothing. All testing
    starts here.
 3. Kill switch: `control.json` `cmd: stop_tx` / CLI `stop-tx` ends any
-   active QSO attempt immediately and returns the radio to RX.
+   active QSO attempt at the next slot boundary (see §11; within
+   15 s, never mid-transmission) and returns the radio to RX.
    Stopping the service also stops TX (single owner of rigctld).
+   Live TX needs two separate confirmations, both expiring after
+   1 hour: `tx-enable` (band/frequency/mode/filter/power read) and
+   `tx-arm` (dry_run off). `tx-enable` alone never transmits.
 4. TX only on FT8 frequencies in the `ft8-core` band table, within
    the band's operating window, and only in the TX slot (see §3).
 5. PTT and audio release are verified after every TX slot (see §3);
@@ -56,7 +60,7 @@ timeout; on timeout, retry (§4) or abort (§5).
 |---|---|---|---|
 | IDLE | (RX only) | operator selects a target CQ / caller | Monitor continues on other bands |
 | CALL | `K2AKA <TARGET> FN31` | target replies with a report to us | Pick one target only (§6). CQ is out of scope for v1: respond-only. |
-| REPORT | `K2AKA <TARGET> R<report>` (e.g. `R -09`) | target sends `RR73` or `73` | Report from our last clean decode of target; never invent one |
+| REPORT | `K2AKA <TARGET> R<report>` (e.g. `R -09`) | target sends `RR73` or `73` | `report` is **our measurement** of the target: the jt9 SNR of our last clean decode of them, clamped to -30..+30. Never echo the report they sent us, never invent one. Exact FT8 report semantics MUST be verified against a recorded WSJT-X exchange before encoding this state (see §3) |
 | RR73 | `K2AKA <TARGET> RR73` | target sends `73` | Only after their report |
 | DONE | `K2AKA <TARGET> 73` | next slot | Log candidate (§7), release |
 | ABORT | (RX) | — | Log abort reason (§5) |
@@ -106,6 +110,19 @@ Rules at every step:
   a portable suffix such as `K2AKA/P` is a different station for
   novelty purposes but the same operator; ft8d must not treat its
   own portable variant as a target).
+- Early `73`: a `73` received in CALL or REPORT (before we sent
+  RR73) is treated as the station believing the exchange is done.
+  Verify against WSJT-X traces whether the correct response is
+  `RR73` (advance to RR73) or abort; until verified, abort with
+  reason `early_73` rather than guessing. (§4's "advance" only
+  applies to the expected next step, e.g. `RR73`/`73` in REPORT.)
+- Only *standard* FT8 messages are encodable: callsigns of 3-6
+  characters, 4-character grid, report -30..+30, `R`/`RR73`/`73`.
+  A target whose callsign is not packable (e.g. `K2AKA/P`, long
+  or special-character callsigns) is not auto-called; abort with
+  reason `unencodable` if selected. This overrides §2's portable
+  handling for TX: portable variants are novelty-distinct but
+  never transmitted to.
 - A station that replies with a message addressed to someone else
   (they heard a different caller) is not our reply; ignore it and
   continue waiting or retry per §4.
@@ -129,6 +146,14 @@ Rules at every step:
   The Hamlib PTT commands (set/query) must be verified read-only
   against rigctld before TX code is written, for the same reason as
   the power read in §1.
+- Encoder scope (pure Rust, `ft8-core`): standard FT8 message
+  packing (77-bit payload, CRC-12, LDPC(174,87) + Costas
+  arrays, GMSK at 1200 baud, 79 symbols), generated directly at
+  48 kHz mono S16_LE, 10.5 s (504,000 samples) held in memory
+  and written to a temp WAV under `work/` for `aplay`. No
+  resampling step and no `sox` on the TX path. Golden vectors:
+  encode known messages and compare against frames decoded by
+  `jt9` from the same audio (round-trip), before any live TX.
 - TX audio is 10.5 s, starting on the slot boundary, not 15 s.
   PTT is keyed 0.5 s before the boundary (verified by measurement,
   not assumed) and released immediately after the audio ends.
@@ -136,6 +161,15 @@ Rules at every step:
   is waited on with a 12 s timeout: if it does not exit, kill it,
   force PTT off, and abort TX for the session. The single-threaded
   loop cannot watchdog a hung `aplay` otherwise.
+- After a TX slot the loop must idle until the next boundary
+  (audio ends ~4.5 s before it) before starting `arecord`; the
+  capture must start on that boundary as in RX. No capture runs
+  during a TX slot.
+- Slot timing uses wall-clock epoch for the boundary and a
+  monotonic clock for elapsed waits. If the wall clock jumps by
+  more than 1 s between loop iterations (NTP step), abort any
+  active QSO with reason `clock_jump` and stay in RX until the
+  next clean boundary.
 - The encoder is a hard prerequisite: `jt9` decodes only. FT8
   encoding (LDPC + Costas + GMSK) must be implemented in pure Rust
   in `ft8-core` (decision in §13) and unit-tested against known
@@ -161,9 +195,11 @@ Rules at every step:
 - Up to 2 retries per state (3 transmissions total), each on a later
   slot. The frequency/offset for a retry is re-chosen by §9, not
   blindly repeated.
-- If a reply arrives but is a different step (e.g. they send `73`
-  early), treat it as protocol state, not failure: advance, do not
-  retry the previous message.
+- If a reply arrives but is a different step, handle it per §2:
+  `RR73`/`73` in REPORT advances normally; an early `73` in CALL
+  or REPORT aborts with `early_73` until the correct response is
+  verified against a recorded exchange. Never retry the previous
+  message in response to a different-step reply.
 - After the retry budget is exhausted, abort and record the reason
   (no response). Back off: do not re-call the same station for at
   least 10 minutes, and never re-call a station that was worked
@@ -206,6 +242,14 @@ to RX and frees the target queue slot.
   rejected with an event, not silently ignored. The callsign must
   have been decoded in the last 3 slots on the current band, so
   ft8d never calls a station it has lost track of.
+- "Respond-only" covers both directions: answering a CQ (target
+  sends `CQ <CALL> <GRID>`) and answering a call directed at us
+  (`K2AKA <CALL> <GRID>`). Both enter the same queue and ranking;
+  a CQ answer and a direct call are the same CALL state.
+- At the CALL decision, a queued caller must still have been
+  decoded in the last 3 slots on the current band, exactly as
+  for an operator selection (§6); a caller heard only 2 slots
+  ago and not since is dropped, not chased.
 - Rank callers by: (1) operator-selected target, (2) new country/grid
   (novelty from the ADIF worked set), (3) interesting prefix,
   (4) strongest SNR, (5) longest waiting.
@@ -228,12 +272,27 @@ to RX and frees the target queue slot.
   QSO (e.g. they missed our reply) stays in the same QSO's queue
   entry; it is not a new caller and does not reset retry counts.
 
-## 7. Logging
+## 7. Logging and storage
+
+New SQLite tables (schema sketch, exact DDL at build time):
+`tx_attempts(id, started_utc, target, band, freq_hz, outcome,
+reason, n_slots)`; `tx_suppression(call, kind, until_utc,
+reason)`; `tx_audit(id, utc_start, target, offset, text, power,
+busy_snapshot)` (one row per TX slot); `cycles` gains a `kind`
+column (`rx`/`tx`) so TX slots are excluded from band scoring
+and the decodes chart (§12). The in-memory hourly attempt deque
+and suppression checks are rebuilt from these tables at startup.
 
 - On DONE, write a candidate QSO record (calls, grids, reports,
   frequency, mode, power read from the radio, timestamps) to a local
   ADIF file for operator review. Do not write directly into POTACAT's
   log.
+- Candidate ADIF fields: `CALL`, `GRIDSQUARE` (target, 4 chars),
+  `MY_GRIDSQUARE` (`FN31`), `FREQ`/`BAND` (base freq, MHz),
+  `MODE` (FT8), `TX_PWR` (power read at TX time), `RST_SENT` /
+  `RST_RCVD` (reports), `APP_FT8D:1` marker, `QSO_DATE`/`TIME_ON` /
+  `TIME_OFF`. One candidate file (e.g. `tx-candidates.adi`),
+  appended, never overwritten.
 - Operator confirms/imports into POTACAT as they do now. Until then,
   the QSO is "pending", not "worked", for novelty purposes.
 - Aborts are recorded separately, with reason.
@@ -251,6 +310,15 @@ to RX and frees the target queue slot.
 4. First live QSO only after explicit per-QSO confirmation (§1),
    on a low band, watching the dashboard/CLI the whole time.
 5. No automatic CQ calling in v1. Respond-only first.
+6. Before live TX: verify the exact `R`-report semantics and the
+   early-`73` response against a recorded WSJT-X exchange, and
+   measure PTT keying delay and TX audio level against ALC once,
+   fixing both constants in config. Do not guess either from
+   memory.
+7. CLI visibility before live TX: `ft8d tx-status` (session
+   enable/arm state, attempts left this hour, active/queued
+   targets, suppression count) and `ft8d tx-log` (audit rows).
+   The web UI stays read-only; no POST endpoints are added.
 
 ## 9. Choosing an open TX frequency (do not clobber)
 
@@ -397,17 +465,18 @@ TX must not grow the tool or slow the monitor:
 - The daemon stays single-threaded (see §11). `aplay` is a child
   process waited on with a timeout (see §3), never a thread.
 
-## 13. Open questions (remaining)
+## 13. Decisions (defaults accepted 2026-12-29)
 
-- Preferred FT8 offset range per band (e.g. CQ region only)?
-  Until answered, §9's 500-2500 Hz range applies, but the offset
-  units must be calibrated first (see §9).
-- TX audio level: what `aplay` volume / radio audio setting gives
-  the right ALC? Must be set and measured once, then fixed; no
-  automatic gain control.
-- Encoder: build a pure-Rust FT8 encoder in `ft8-core`, or use an
-  existing external encoder? Decision required before any TX code;
-  the default is pure Rust (no new process, no new dependency).
+- Preferred FT8 offset range: §9's 500-2500 Hz (calling region
+  plus CQ region), calibrated to `decodes.offset` units first.
+- TX audio level: measured once against ALC, then fixed as a
+  constant; no automatic gain control.
+- Encoder: pure Rust in `ft8-core` (no new process, no new
+  dependency).
+- No CQ calling in v1 (answer/respond only); retries count as
+  part of the same attempt for the 20/hour cap.
 
-Confirmed 2026-12-29: no CQ calling in v1 (answer/respond only);
-retries count as part of the same attempt for the 20/hour cap.
+Remaining before any live TX: offset-unit calibration, PTT and
+power-read command verification, `R`-report / early-`73`
+semantics from a recorded exchange, and the one-time ALC
+measurement. These are build gates, not open design questions.

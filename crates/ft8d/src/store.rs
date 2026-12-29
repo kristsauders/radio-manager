@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use ft8_core::{
-    Band, BandScore, Decode, WorkedSet, first_call, grid_of, is_interesting, novelty_for,
+    Band, BandScore, Decode, WorkedSet, first_call, grid_of, is_interesting
 };
 use rusqlite::{params, Connection};
 

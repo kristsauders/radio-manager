@@ -325,30 +325,27 @@ and suppression checks are rebuilt from these tables at startup.
 The monitor records every decode's frequency offset as reported
 by `jt9` (stored in `decodes.offset`). TX frequency selection must
 use that data, not a fixed offset and not the target's frequency.
-CALIBRATION GAP: the units/origin of the `jt9` offset (Hz from the
-audio passband centre vs. from the band base frequency) are not
-yet confirmed against a known station. Before TX code is built,
-verify the offset of a known decode against the dashboard/radio,
-and define every offset in §9 in the same units as `decodes.offset`.
-The rig frequency stays at the band base frequency in all cases;
-only the audio offset changes. Until calibration is done, §9's
-numbers are placeholders in `jt9` offset units, not absolute Hz
-from the base frequency:
+CALIBRATED (2026-12-29): `decodes.offset` is Hz above the tuned
+USB frequency (the lower edge of the 2700 Hz PKTUSB filter), not
+above a band-plan reference. Evidence: all live decodes fall in
+369-2774 Hz, inside the filter, never above 3000. Every offset in
+§9 is therefore absolute Hz above the tuned frequency. The rig
+frequency stays at the band base frequency in all cases; only the
+audio offset changes.
 
 - Candidate offsets are the standard FT8 TX sub-band, roughly
-  500-2500 Hz above the base frequency (the usual 500-1500 Hz CQ
-  region plus the 1500-2500 Hz calling region). The exact range
-  per band follows the band plan in `ft8-core`.
+  500-2500 Hz above the tuned frequency (the usual 500-1500 Hz CQ
+  region plus the 1500-2500 Hz calling region).
 - An offset is *busy* if any station was decoded at that offset
   (within ±50 Hz) in the last 3 slots, or if the target station
   itself was decoded there in the last 3 slots (they are probably
   still transmitting there; calling on top of them is how pile-ups
   get created).
 - Prefer an offset that has been quiet for at least 3 slots and is
-  at least 100 offset-units away from any decode in the last slot.
-  Among quiet offsets, prefer the middle of the calling region
-  over the edges. Quantise candidate offsets to 6 Hz steps (the
-  FT8 tone spacing) so ft8d never picks an offset that cannot be
+  at least 100 Hz away from any decode in the last slot. Among
+  quiet offsets, prefer the middle of the calling region over
+  the edges. Quantise candidate offsets to 6 Hz steps (the FT8
+  tone spacing) so ft8d never picks an offset that cannot be
   encoded exactly; nearest quiet 6 Hz grid point wins.
 - A decode exactly at a candidate offset in the *previous* slot
   (not the last 3) does not make it busy, but if the same station
@@ -467,8 +464,9 @@ TX must not grow the tool or slow the monitor:
 
 ## 13. Decisions (defaults accepted 2026-12-29)
 
-- Preferred FT8 offset range: §9's 500-2500 Hz (calling region
-  plus CQ region), calibrated to `decodes.offset` units first.
+- Preferred FT8 offset range: §9's 500-2500 Hz above the tuned
+  frequency (calling region plus CQ region), in `decodes.offset`
+  units (calibrated 2026-12-29).
 - TX audio level: measured once against ALC, then fixed as a
   constant; no automatic gain control.
 - Encoder: pure Rust in `ft8-core` (no new process, no new
@@ -476,7 +474,9 @@ TX must not grow the tool or slow the monitor:
 - No CQ calling in v1 (answer/respond only); retries count as
   part of the same attempt for the 20/hour cap.
 
-Remaining before any live TX: offset-unit calibration, PTT and
-power-read command verification, `R`-report / early-`73`
-semantics from a recorded exchange, and the one-time ALC
-measurement. These are build gates, not open design questions.
+Remaining before any live TX: PTT set (`P 1`/`P 0`) verification,
+`R`-report / early-`73` semantics from a recorded exchange, and
+the one-time ALC measurement. These are build gates, not open
+design questions. Offset units and the power read are done:
+offset is Hz above the tuned USB frequency; power is read with
+`l RFPOWER` (0.623529 observed) and PTT state with `t`.

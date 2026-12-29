@@ -50,7 +50,7 @@ select{background:var(--card);color:var(--text);border:1px solid var(--line);bor
 <section class="panel"><h2>New stations</h2><div class="scroll"><table><thead><tr><th>Time</th><th>Call</th><th>Band</th><th>Where / why</th></tr></thead><tbody id="new"><tr><td colspan="4" class="muted">loading…</td></tr></tbody></table></div></section>
 <section class="panel"><h2>Events</h2><div class="scroll"><table><thead><tr><th>Time</th><th>Kind</th><th>Band</th><th>Call</th></tr></thead><tbody id="events"><tr><td colspan="4" class="muted">loading…</td></tr></tbody></table></div></section>
 </div>
-<section class="panel"><h2>Latest decodes</h2><div class="scroll"><table><thead><tr><th>Time</th><th>Band</th><th>MHz</th><th>SNR</th><th>Call</th><th>New?</th><th>Where</th><th>Distance</th><th>Message</th></tr></thead><tbody id="latest"><tr><td colspan="9" class="muted">loading…</td></tr></tbody></table></div></section>
+<section class="panel"><h2>Latest decodes</h2><div class="scroll"><table><thead><tr><th>Time</th><th>Band</th><th>MHz</th><th>SNR</th><th>Call</th><th>New?</th><th>Where</th><th>Distance</th><th>Message</th></tr></thead><tbody id="latest"><tr><td colspan="9" class="muted">loading…</td></tr></tbody></table></div><p class="note">Where = prefix estimate.</p></section>
 </main>
 <script>
 const $=id=>document.getElementById(id);
@@ -75,7 +75,7 @@ function drawChart(cycles){
 }
 function whyText(d){
   if(d.interesting) return `interesting: prefix ${esc(d.interesting_prefix||'')} = ${esc(d.why||'outside North America')} (not North America)`;
-  if(d.location) return esc(d.location)+' (prefix estimate)';
+  if(d.location) return esc(d.location);
   return '';
 }
 async function refresh(){

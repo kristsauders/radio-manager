@@ -61,6 +61,7 @@ fn handle(s: &mut std::net::TcpStream, db: &PathBuf, state: &PathBuf, home_grid:
         "/api/latest" => (200, "application/json", api_latest(db, query, home_grid)),
         "/api/events" => (200, "application/json", api_events(db, query)),
         "/api/worked" => (200, "application/json", api_worked(db)),
+        "/api/tx" => (200, "application/json", api_tx(db, query)),
         _ => (404, "text/plain", "not found".to_string()),
     };
     let _ = write!(
@@ -241,6 +242,44 @@ fn api_worked(db: &PathBuf) -> String {
         }
         Err(_) => json!({"error": "cannot open db"}).to_string(),
     }
+}
+
+fn api_tx(db: &PathBuf, query: &str) -> String {
+    let n = limit(query, 20);
+    let mut out = json!({"dry_run": true, "tx_enable": null, "tx_arm": null,
+        "attempts_last_hour": 0, "suppressed": 0, "active": null,
+        "attempts": [], "audit": []});
+    if let Ok(store) = crate::store::Store::open(db, &[]) {
+        out["dry_run"] = json!(store.tx_get("dry_run").as_deref() != Some("0"));
+        out["tx_enable"] = store.tx_get("tx_enable").map(|v| json!(v)).unwrap_or(json!(null));
+        out["tx_arm"] = store.tx_get("tx_arm").map(|v| json!(v)).unwrap_or(json!(null));
+        out["audit"] = json!(store.tx_log_rows(n).iter().map(|r| {
+            json!({"utc_start": r.0, "target": r.1, "offset": r.2, "text": r.3, "power": r.4})
+        }).collect::<Vec<_>>());
+    }
+    if let Some(con) = open(db) {
+        out["attempts_last_hour"] = json!(con
+            .query_row("SELECT COUNT(*) FROM tx_attempts WHERE started_utc >= datetime('now','-1 hour')", [], |r| r.get::<_, i64>(0))
+            .unwrap_or(0));
+        out["suppressed"] = json!(con
+            .query_row("SELECT COUNT(*) FROM tx_suppression WHERE until_utc > datetime('now')", [], |r| r.get::<_, i64>(0))
+            .unwrap_or(0));
+        // A QSO is in progress while audit rows arrive and no attempt has
+        // been recorded for it yet; attempts are written on completion.
+        out["active"] = con
+            .query_row(
+                "SELECT utc_start, target, text FROM tx_audit WHERE utc_start >= datetime('now','-2 minutes') ORDER BY id DESC LIMIT 1",
+                [], |r| Ok(json!({"utc_start": r.get::<_, String>(0)?, "target": r.get::<_, String>(1)?, "last": r.get::<_, String>(2)?})),
+            ).ok().unwrap_or(json!(null));
+        if let Ok(mut stmt) = con.prepare("SELECT started_utc, target, band, freq_hz, outcome, reason, n_slots FROM tx_attempts ORDER BY id DESC LIMIT 5") {
+            if let Ok(rows) = stmt.query_map([], |r| {
+                Ok(json!({"started_utc": r.get::<_, String>(0)?, "target": r.get::<_, String>(1)?, "band": r.get::<_, String>(2)?, "freq_hz": r.get::<_, i64>(3)?, "outcome": r.get::<_, String>(4)?, "reason": r.get::<_, Option<String>>(5)?, "n_slots": r.get::<_, i64>(6)?}))
+            }) {
+                out["attempts"] = json!(rows.flatten().collect::<Vec<_>>());
+            }
+        }
+    }
+    out.to_string()
 }
 
 fn api_events(db: &PathBuf, query: &str) -> String {

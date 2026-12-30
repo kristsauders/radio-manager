@@ -50,6 +50,10 @@ select{background:var(--card);color:var(--text);border:1px solid var(--line);bor
 <section class="panel"><h2>New stations</h2><div class="scroll"><table><thead><tr><th>Time</th><th>Call</th><th>Band</th><th>Where / why</th></tr></thead><tbody id="new"><tr><td colspan="4" class="muted">loading…</td></tr></tbody></table></div></section>
 <section class="panel"><h2>Events</h2><div class="scroll"><table><thead><tr><th>Time</th><th>Kind</th><th>Band</th><th>Call</th></tr></thead><tbody id="events"><tr><td colspan="4" class="muted">loading…</td></tr></tbody></table></div></section>
 </div>
+<section class="panel"><h2>Transmitting</h2>
+<div id="txstatus" class="muted">loading…</div>
+<div class="scroll"><table><thead><tr><th>Time</th><th>Target</th><th>Offset</th><th>Power</th><th>Message</th></tr></thead><tbody id="tx"><tr><td colspan="5" class="muted">loading…</td></tr></tbody></table></div>
+<p class="note">Dry-run only: nothing is transmitted. Completed attempts are logged below; aborts are never logged as QSOs.</p></section>
 <section class="panel"><h2>Latest decodes</h2><div class="scroll"><table><thead><tr><th>Time</th><th>Band</th><th>MHz</th><th>SNR</th><th>Call</th><th>New?</th><th>Where</th><th>Distance</th><th>Message</th></tr></thead><tbody id="latest"><tr><td colspan="9" class="muted">loading…</td></tr></tbody></table></div><p class="note">Where = prefix estimate.</p></section>
 </main>
 <script>
@@ -79,7 +83,7 @@ function whyText(d){
   return '';
 }
 async function refresh(){
- const [st,bands,latest,events]=await Promise.all([get('/api/status'),get('/api/bands'),get('/api/latest?n=50'),get('/api/events?n=40')]);
+ const [st,bands,latest,events,tx]=await Promise.all([get('/api/status'),get('/api/bands'),get('/api/latest?n=50'),get('/api/events?n=40'),get('/api/tx?n=20')]);
  if(st){window._now=st.current_band;$('state').textContent=(st.state||'')+(st.current_band?(' · '+st.current_band+' · '+(st.freq/1e6).toFixed(4)+' MHz · dwell '+(st.dwell??'')):'');
   $('totals').textContent=(st.total_decodes??0)+' decodes stored · '+(st.new_calls_last_hour??0)+' new calls in last hour';}
  if(bands){
@@ -100,6 +104,12 @@ async function refresh(){
  if(events){
   $('new').innerHTML=events.filter(e=>e.kind==='first_seen'||e.kind.startsWith('new_')).slice(0,15).map(e=>`<tr class="${e.interesting||e.kind.startsWith('new_')?'int':''}"><td>${t(e.utc)}</td><td>${esc(e.call||'')}</td><td>${esc(e.band)}</td><td>${e.kind.startsWith('new_')?esc(e.detail||e.kind):whyText(e)}</td></tr>`).join('')||'<tr><td colspan="4" class="muted">no new stations yet</td></tr>';
   $('events').innerHTML=events.slice(0,15).map(e=>`<tr class="${e.interesting?'int':''}"><td>${t(e.utc)}</td><td>${esc(e.kind)}</td><td>${esc(e.band)}</td><td>${esc(e.call||esc(e.detail||''))}</td></tr>`).join('')||'<tr><td colspan="4" class="muted">no events yet</td></tr>';
+ }
+ if(tx){
+   $('txstatus').textContent=(tx.dry_run?'dry-run (no RF)':'LIVE TX')+' · '+(tx.attempts_last_hour??0)+' attempts in last hour (cap 20) · '+(tx.suppressed??0)+' suppressed'
+     +(tx.active?(' · in progress: '+tx.active.target+' — last: '+tx.active.last):'')
+     +((tx.attempts||[])[0]?(' · last: '+t((tx.attempts||[])[0].started_utc)+' '+((tx.attempts||[])[0].target)+' '+((tx.attempts||[])[0].outcome)+(tx.attempts[0].reason?' ('+tx.attempts[0].reason+')':'')):'');
+   $('tx').innerHTML=(tx.audit||[]).map(a=>`<tr><td>${t(a.utc_start)}</td><td>${esc(a.target)}</td><td>${a.offset} Hz</td><td>${a.power!=null?a.power.toFixed(2):'—'}</td><td>${esc(a.text)}</td></tr>`).join('')||'<tr><td colspan="5" class="muted">no transmissions yet (dry-run)</td></tr>';
  }
 }
 $('bandfilter').addEventListener('change',refresh);

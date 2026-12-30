@@ -5,3 +5,7 @@ data/
 *.db-wal
 *.db-shm
 work/
+# jt9 scratch files
+ALLCALL7.TXT
+ALLCALL*.TXT
+*.wav

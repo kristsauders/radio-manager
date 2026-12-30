@@ -130,7 +130,7 @@ mod daemon {
             }
         };
         let mut st = State { running: true, paused: false, manual: None, pending_call: None, stop_tx: false };
-        let mut tx = TxDriver::new(&cfg.my_call, &cfg.home_grid);
+        let mut tx = TxDriver::new(&cfg.my_call, &cfg.home_grid, data_dir);
         let mut current: Option<&'static Band> = None;
         let mut dwell: u32 = 0;
         let mut last_start: Option<f64> = None;
@@ -268,24 +268,29 @@ mod daemon {
         last3: Vec<ft8_core::SlotOffsets>,
         budget: ft8_core::AttemptBudget,
         attempt: Option<AttemptMeta>,
+        data_dir: PathBuf,
     }
-    struct AttemptMeta {
-        target: String,
-        band: &'static str,
-        freq_hz: u32,
-        started_utc: String,
-        offset: u32,
-        slots: u32,
+    pub(crate) struct AttemptMeta {
+        pub(crate) target: String,
+        pub(crate) band: &'static str,
+        pub(crate) freq_hz: u32,
+        pub(crate) started_utc: String,
+        pub(crate) offset: u32,
+        pub(crate) slots: u32,
+        pub(crate) target_grid: Option<String>,
+        pub(crate) rst_sent: Option<i8>,
+        pub(crate) rst_rcvd: Option<i8>,
     }
 
     impl TxDriver {
-        fn new(my_call: &str, my_grid: &str) -> Self {
+        fn new(my_call: &str, my_grid: &str, data_dir: &PathBuf) -> Self {
             Self {
                 machine: ft8_core::TxMachine::new(my_call, my_grid),
                 pending: None,
                 last3: Vec::new(),
                 budget: ft8_core::AttemptBudget::new(20),
                 attempt: None,
+                data_dir: data_dir.clone(),
             }
         }
 
@@ -310,9 +315,21 @@ mod daemon {
                 return;
             }
             if let Some(a) = self.attempt.as_mut() { a.slots += 1; }
+            // Remember exchange details for the candidate ADIF record.
+            if let Some(a) = self.attempt.as_mut() {
+                if a.target_grid.is_none() {
+                    a.target_grid = incoming.iter().find(|d| d.sender == a.target).and_then(|d| d.grid.clone());
+                }
+                if let Some(d) = incoming.iter().find(|d| d.sender == a.target && d.addressed_to_us) {
+                    if let ft8_core::MsgKind::Report(r) = d.kind { a.rst_rcvd = Some(r); }
+                }
+            }
             match self.machine.on_slot(&incoming) {
                 ft8_core::Action::Transmit(msg) => {
-                    if let Some(a) = &self.attempt {
+                    if let Some(a) = self.attempt.as_mut() {
+                        if let Some(tok) = msg.split_whitespace().find(|t| t.starts_with('R') && t.len() >= 4 && (t.as_bytes()[1] == b'-' || t.as_bytes()[1] == b'+')) {
+                            a.rst_sent = parse_report(tok).or_else(|| tok.strip_prefix('R').and_then(|r| parse_report(r)));
+                        }
                         let _ = store.record_tx_audit(&a.started_utc, &a.target, a.offset, &msg, None, &format!("dry-run busy_slots={}", self.last3.len()));
                     }
                     eprintln!("ft8d: DRY-RUN TX would send: {msg}");
@@ -331,9 +348,7 @@ mod daemon {
                     continue;
                 }
                 if !matches!(d.kind, ft8_core::MsgKind::Grid | ft8_core::MsgKind::Report(_)) { continue; }
-                // Incoming carries no grid; novelty is judged on the
-                // call (and country via prefix) only.
-                if !ft8_core::novelty_for(&worked, &d.sender, None).is_any() { continue; }
+                if !ft8_core::novelty_for(&worked, &d.sender, d.grid.as_deref()).is_any() { continue; }
                 if store.tx_suppressed(&d.sender, now_utc) { continue; }
                 self.try_start(store, cfg, band, incoming, &d.sender, false, cycle_start, now_utc);
                 break;
@@ -347,7 +362,7 @@ mod daemon {
             if !self.budget.try_record(cycle_start as u64) { return; }
             let snr = incoming.iter().find(|d| d.sender.eq_ignore_ascii_case(target) && !d.garbled).and_then(|d| d.snr);
             if let ft8_core::Action::Transmit(msg) = self.machine.start(target, snr) {
-                self.attempt = Some(AttemptMeta { target: target.to_ascii_uppercase(), band: band.label, freq_hz: band.freq_hz, started_utc: now_utc.to_string(), offset, slots: 0 });
+                self.attempt = Some(AttemptMeta { target: target.to_ascii_uppercase(), band: band.label, freq_hz: band.freq_hz, started_utc: now_utc.to_string(), offset, slots: 0, target_grid: None, rst_sent: None, rst_rcvd: None });
                 let _ = store.record_tx_audit(now_utc, target, offset, &msg, None, &format!("dry-run busy_slots={}", self.last3.len()));
                 eprintln!("ft8d: DRY-RUN TX would send: {msg} @ {offset} Hz");
             }
@@ -365,6 +380,16 @@ mod daemon {
         fn finish_complete(&mut self, store: &mut crate::store::Store) {
             if let Some(a) = self.attempt.take() {
                 let _ = store.record_tx_attempt(&a.started_utc, &a.target, a.band, a.freq_hz, "completed", None, a.slots);
+                // Candidate ADIF for operator review only. Never written
+                // while dry_run is on, so simulated QSOs cannot pollute it,
+                // and never written to POTACAT / WSJT-X logs.
+                if store.tx_get("dry_run").as_deref() != Some("1") {
+                    let rec = candidate_adif(&self.machine, &a);
+                    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(self.data_dir.join("tx-candidates.adi")) {
+                        use std::io::Write;
+                        let _ = writeln!(f, "{rec}");
+                    }
+                }
             }
             self.machine.reset();
         }
@@ -416,7 +441,9 @@ mod daemon {
         } else {
             ft8_core::MsgKind::Other
         };
-        ft8_core::Incoming::clean(&sender, addressed, kind, Some(d.snr.clamp(-128, 127) as i8))
+        let mut inc = ft8_core::Incoming::clean(&sender, addressed, kind, Some(d.snr.clamp(-128, 127) as i8));
+        inc.grid = ft8_core::grid_of(&d.raw).map(str::to_string);
+        inc
     }
     pub(crate) fn parse_report(t: &str) -> Option<i8> {
         // `R-10` (their report to us, echoed form) or bare `-10`/`+05`
@@ -445,6 +472,27 @@ mod daemon {
         now + if rem > 0.05 { 15.0 - rem } else { 15.0 }
     }
 
+    /// One candidate ADIF record for a completed QSO, for operator
+    /// review in `tx-candidates.adi`. Only fields actually observed
+    /// are emitted; reports/grids are omitted when unknown rather
+    /// than invented. `started_utc` is `YYYY-MM-DDTHH:MM:SSZ`.
+    pub(crate) fn candidate_adif(m: &ft8_core::TxMachine, a: &AttemptMeta) -> String {
+        fn f(name: &str, val: &str) -> String { format!("<{name}:{len}>{val}", len = val.len()) }
+        let (date, time) = a.started_utc.split_once('T').unwrap_or((a.started_utc.as_str(), "000000"));
+        let time = time.trim_end_matches('Z');
+        let mut fields = vec![
+            f("CALL", &a.target), f("STATION_CALLSIGN", m.my_call()),
+            f("MY_GRIDSQUARE", m.my_grid()), f("QSO_DATE", date), f("TIME_ON", time),
+            f("MODE", "FT8"), f("BAND", a.band), f("FREQ_RX", &format!("{:.6}", a.freq_hz as f64 / 1e6)),
+        ];
+        if let Some(g) = &a.target_grid { fields.push(f("GRIDSQUARE", g)); }
+        if let Some(r) = a.rst_sent { fields.push(f("RST_SENT", &format!("{r:+03}"))); }
+        if let Some(r) = a.rst_rcvd { fields.push(f("RST_RCVD", &format!("{r:+03}"))); }
+        fields.push(f("COMMENT", "ft8d candidate - review before logging"));
+        fields.push("<EOR>".to_string());
+        fields.join(" ")
+    }
+
     fn write_state(path: &PathBuf, value: serde_json::Value) {
         let tmp = path.with_extension("json.tmp");
         if std::fs::write(&tmp, serde_json::to_string_pretty(&value).unwrap_or_default()).is_ok() {
@@ -455,7 +503,19 @@ mod daemon {
 
 #[cfg(test)]
 mod tests {
-    use super::daemon::parse_report;
+    use super::daemon::{candidate_adif, parse_report, AttemptMeta};
+
+    #[test]
+    fn candidate_adif_omits_unknown_fields() {
+        let m = ft8_core::TxMachine::new("K2AKA", "FN31");
+        let a = AttemptMeta { target: "W9XYZ".into(), band: "20m", freq_hz: 14_074_000, started_utc: "2026-12-29T22:15:00Z".into(), offset: 1500, slots: 5, target_grid: Some("PM95".into()), rst_sent: Some(-10), rst_rcvd: Some(-12) };
+        let rec = candidate_adif(&m, &a);
+        assert!(rec.contains("<CALL:5>W9XYZ") && rec.contains("<MY_GRIDSQUARE:4>FN31") && rec.contains("<GRIDSQUARE:4>PM95"));
+        assert!(rec.contains("<RST_SENT:3>-10") && rec.contains("<RST_RCVD:3>-12") && rec.ends_with("<EOR>"));
+        let a2 = AttemptMeta { target_grid: None, rst_sent: None, rst_rcvd: None, ..a };
+        let rec2 = candidate_adif(&m, &a2);
+        assert!(!rec2.contains("RST_") && !rec2.contains("<GRIDSQUARE:"));
+    }
     #[test]
     fn parse_report_forms() {
         assert_eq!(parse_report("R-10"), Some(-10));

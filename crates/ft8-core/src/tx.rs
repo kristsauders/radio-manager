@@ -37,14 +37,16 @@ pub struct Incoming {
     pub snr: Option<i8>,
     /// True for garbled/partial decodes (`<...>` fields, bad report).
     pub garbled: bool,
+    /// The sender's grid square from this decode, if any.
+    pub grid: Option<String>,
 }
 
 impl Incoming {
     pub fn clean(sender: &str, addressed_to_us: bool, kind: MsgKind, snr: Option<i8>) -> Self {
-        Self { sender: sender.to_ascii_uppercase(), addressed_to_us, kind, snr, garbled: false }
+        Self { sender: sender.to_ascii_uppercase(), addressed_to_us, kind, snr, garbled: false, grid: None }
     }
     pub fn garbled(sender: &str) -> Self {
-        Self { sender: sender.to_ascii_uppercase(), addressed_to_us: false, kind: MsgKind::Other, snr: None, garbled: true }
+        Self { sender: sender.to_ascii_uppercase(), addressed_to_us: false, kind: MsgKind::Other, snr: None, garbled: true, grid: None }
     }
 }
 
@@ -134,6 +136,9 @@ impl TxMachine {
 
     pub fn state(&self) -> TxState { self.state }
     pub fn target(&self) -> &str { &self.target }
+    pub fn my_call(&self) -> &str { &self.my_call }
+    pub fn my_grid(&self) -> &str { &self.my_grid }
+    pub fn target_snr(&self) -> Option<i8> { self.target_snr }
 
     /// Enter CALL for `target`. Caller must have checked novelty,
     /// suppression and the hourly cap. Returns the first message.

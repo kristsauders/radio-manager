@@ -32,6 +32,8 @@ pub fn run(db_path: &PathBuf, state_path: &PathBuf, home_grid: &str, arg: Option
     println!("ft8d web: http://{bind}:{port}/");
     for stream in listener.incoming() {
         if let Ok(mut s) = stream {
+            // A stalled client must not block the single-threaded server.
+            s.set_read_timeout(Some(std::time::Duration::from_secs(2))).ok();
             handle(&mut s, db_path, state_path, home_grid);
         }
     }
@@ -66,7 +68,8 @@ fn handle(s: &mut std::net::TcpStream, db: &PathBuf, state: &PathBuf, home_grid:
     };
     let _ = write!(
         s,
-        "HTTP/1.1 {status} OK\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        "HTTP/1.1 {status} {}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        if status == 200 { "OK" } else { "Not Found" },
         body.len()
     );
 }

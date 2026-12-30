@@ -419,8 +419,12 @@ mod daemon {
         ft8_core::Incoming::clean(&sender, addressed, kind, Some(d.snr.clamp(-128, 127) as i8))
     }
     fn parse_report(t: &str) -> Option<i8> {
-        let rest = t.strip_prefix('R')?;
-        if rest.len() < 2 || !rest[1..].bytes().all(|b| b.is_ascii_digit()) { return None; }
+        // `R-10` (their report to us, echoed form) or bare `-10`/`+05`
+        // (the normal reply form). Anything else is not a report.
+        let rest = t.strip_prefix('R').unwrap_or(t);
+        if rest.len() < 2 { return None; }
+        let (sign, digits) = rest.split_at(1);
+        if !(sign == "-" || sign == "+") || !digits.bytes().all(|b| b.is_ascii_digit()) { return None; }
         rest.parse::<i8>().ok()
     }
 
@@ -446,5 +450,21 @@ mod daemon {
         if std::fs::write(&tmp, serde_json::to_string_pretty(&value).unwrap_or_default()).is_ok() {
             std::fs::rename(&tmp, path).ok();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_report;
+    #[test]
+    fn parse_report_forms() {
+        assert_eq!(parse_report("R-10"), Some(-10));
+        assert_eq!(parse_report("R+05"), Some(5));
+        assert_eq!(parse_report("-10"), Some(-10));
+        assert_eq!(parse_report("+05"), Some(5));
+        assert_eq!(parse_report("R"), None);
+        assert_eq!(parse_report("RR73"), None);
+        assert_eq!(parse_report("FN31"), None);
+        assert_eq!(parse_report("73"), None);
     }
 }

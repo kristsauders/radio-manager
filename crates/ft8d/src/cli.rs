@@ -153,8 +153,8 @@ fn ts_epoch(s: &str) -> Option<i64> {
 pub fn tx_status(db: &PathBuf) -> i32 {
     if let Ok(store) = crate::store::Store::open(db, &[]) {
         let dry = store.tx_get("dry_run").as_deref() == Some("1");
-        let enable_ok = store.tx_get("tx_enable").and_then(|v| ts_epoch(&v)).is_some_and(|e| epoch_now_i64() - e < 3600);
-        let armed = store.tx_get("tx_arm").and_then(|v| ts_epoch(&v)).is_some_and(|e| epoch_now_i64() - e < 3600);
+        let enable_ok = store.tx_get("tx_enable").and_then(|v| ts_epoch(&v)).is_some_and(|e| epoch_now_i64() >= e && epoch_now_i64() - e < 3600);
+        let armed = store.tx_get("tx_arm").and_then(|v| ts_epoch(&v)).is_some_and(|e| epoch_now_i64() >= e && epoch_now_i64() - e < 3600);
         let (attempts_hour, suppressed, last) = store.tx_summary(&ts_plus(-3600));
         println!("TX: dry-run={dry} enable_valid={enable_ok} armed={armed}");
         println!("attempts last hour: {attempts_hour} (cap 20); active suppressions: {suppressed}");
@@ -188,7 +188,7 @@ pub fn tx_enable(db: &PathBuf) -> i32 {
 /// Still dry-run: the daemon has no TX output wired in this build.
 pub fn tx_arm(db: &PathBuf) -> i32 {
     if let Ok(store) = crate::store::Store::open(db, &[]) {
-        let ok = store.tx_get("tx_enable").and_then(|v| ts_epoch(&v)).is_some_and(|e| epoch_now_i64() - e < 3600);
+        let ok = store.tx_get("tx_enable").and_then(|v| ts_epoch(&v)).is_some_and(|e| epoch_now_i64() >= e && epoch_now_i64() - e < 3600);
         if !ok { eprintln!("tx-arm refused: no valid tx-enable in the last hour"); return 1; }
         store.tx_set("tx_arm", &crate::chrono_free_ts()).ok();
         println!("tx-arm recorded (valid 1 hour). DRY-RUN still on: daemon has no TX output wired.");

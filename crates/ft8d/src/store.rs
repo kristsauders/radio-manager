@@ -355,22 +355,18 @@ impl Store {
         self.con.execute("INSERT OR REPLACE INTO tx_state(key, value) VALUES(?1, ?2)", params![key, value])?;
         Ok(())
     }
-    #[allow(dead_code)] // dry-run storage; wired in step 5
     pub fn record_tx_attempt(&self, utc: &str, target: &str, band: &str, freq_hz: u32, outcome: &str, reason: Option<&str>, n_slots: u32) -> Result<(), rusqlite::Error> {
         self.con.execute("INSERT INTO tx_attempts(started_utc, target, band, freq_hz, outcome, reason, n_slots) VALUES(?1,?2,?3,?4,?5,?6,?7)", params![utc, target, band, freq_hz as i64, outcome, reason, n_slots as i64])?;
         Ok(())
     }
-    #[allow(dead_code)] // dry-run storage; wired in step 5
     pub fn record_tx_audit(&self, utc: &str, target: &str, offset: u32, text: &str, power: Option<f64>, busy_snapshot: &str) -> Result<(), rusqlite::Error> {
         self.con.execute("INSERT INTO tx_audit(utc_start, target, offset, text, power, busy_snapshot) VALUES(?1,?2,?3,?4,?5,?6)", params![utc, target, offset as i64, text, power, busy_snapshot])?;
         Ok(())
     }
-    #[allow(dead_code)] // dry-run storage; wired in step 5
     pub fn record_tx_suppression(&self, call: &str, kind: &str, until_utc: &str, reason: &str) -> Result<(), rusqlite::Error> {
         self.con.execute("INSERT OR REPLACE INTO tx_suppression(call, kind, until_utc, reason) VALUES(?1,?2,?3,?4)", params![call.to_ascii_uppercase(), kind, until_utc, reason])?;
         Ok(())
     }
-    #[allow(dead_code)] // dry-run storage; wired in step 5
     pub fn tx_suppressed(&self, call: &str, now_utc: &str) -> bool {
         // until_utc is ISO-8601 Z; lexicographic compare is valid.
         self.con.query_row("SELECT COUNT(*) FROM tx_suppression WHERE call = ?1 AND until_utc > ?2", params![call.to_ascii_uppercase(), now_utc], |r| r.get::<_, i64>(0)).map(|n| n > 0).unwrap_or(false)

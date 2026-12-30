@@ -39,14 +39,16 @@ pub struct Incoming {
     pub garbled: bool,
     /// The sender's grid square from this decode, if any.
     pub grid: Option<String>,
+    /// True for a CQ call (first token `CQ`); sender is the CQ caller.
+    pub is_cq: bool,
 }
 
 impl Incoming {
     pub fn clean(sender: &str, addressed_to_us: bool, kind: MsgKind, snr: Option<i8>) -> Self {
-        Self { sender: sender.to_ascii_uppercase(), addressed_to_us, kind, snr, garbled: false, grid: None }
+        Self { sender: sender.to_ascii_uppercase(), addressed_to_us, kind, snr, garbled: false, grid: None, is_cq: false }
     }
     pub fn garbled(sender: &str) -> Self {
-        Self { sender: sender.to_ascii_uppercase(), addressed_to_us: false, kind: MsgKind::Other, snr: None, garbled: true, grid: None }
+        Self { sender: sender.to_ascii_uppercase(), addressed_to_us: false, kind: MsgKind::Other, snr: None, garbled: true, grid: None, is_cq: false }
     }
 }
 
@@ -307,10 +309,10 @@ pub fn pick_offset(last3: &[SlotOffsets], target: &str) -> Option<u32> {
         .filter(|&o| {
             let mut ok = true;
             for (si, slot) in last3.iter().enumerate() {
-                for (call, off) in slot {
-                    if call.eq_ignore_ascii_case(target) && (o as i64 - *off as i64).unsigned_abs() <= 50 {
-                        ok = false;
-                    }
+                for (_call, off) in slot {
+                    // Any decode (including the target's) excludes +-50 Hz.
+                    // The target parameter is kept for API clarity only.
+                    let _ = target;
                     if (o as i64 - *off as i64).unsigned_abs() <= 50 {
                         ok = false;
                     }

@@ -418,7 +418,7 @@ mod daemon {
         };
         ft8_core::Incoming::clean(&sender, addressed, kind, Some(d.snr.clamp(-128, 127) as i8))
     }
-    fn parse_report(t: &str) -> Option<i8> {
+    pub(crate) fn parse_report(t: &str) -> Option<i8> {
         // `R-10` (their report to us, echoed form) or bare `-10`/`+05`
         // (the normal reply form). Anything else is not a report.
         let rest = t.strip_prefix('R').unwrap_or(t);
@@ -455,7 +455,7 @@ mod daemon {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_report;
+    use super::daemon::parse_report;
     #[test]
     fn parse_report_forms() {
         assert_eq!(parse_report("R-10"), Some(-10));

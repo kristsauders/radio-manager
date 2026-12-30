@@ -99,6 +99,8 @@ mod daemon {
         running: bool,
         paused: bool,
         manual: Option<&'static Band>,
+        pending_call: Option<String>,
+        stop_tx: bool,
     }
 
     pub fn run(
@@ -127,7 +129,8 @@ mod daemon {
                 return 1;
             }
         };
-        let mut st = State { running: true, paused: false, manual: None };
+        let mut st = State { running: true, paused: false, manual: None, pending_call: None, stop_tx: false };
+        let mut tx = TxDriver::new(&cfg.my_call, &cfg.home_grid);
         let mut current: Option<&'static Band> = None;
         let mut dwell: u32 = 0;
         let mut last_start: Option<f64> = None;
@@ -153,6 +156,12 @@ mod daemon {
                 last_import = Some(now);
             }
             poll_control(control_path, &mut st);
+            if st.stop_tx {
+                st.stop_tx = false;
+                st.pending_call = None;
+                tx.handle_stop_tx(&mut store);
+            }
+            if let Some(c) = st.pending_call.take() { tx.pending = Some(c); }
             if st.paused {
                 write_state(state_path, serde_json::json!({"state": "paused", "ts": chrono_free_ts()}));
                 std::thread::sleep(std::time::Duration::from_secs(5));
@@ -200,6 +209,9 @@ mod daemon {
             std::thread::sleep(std::time::Duration::from_secs_f64((boundary - epoch_now()).max(0.0)));
             match capture::capture_and_decode(cfg, &work, band, cycle_start) {
                 Ok(rows) => {
+                    // Dry-run TX only: feed decodes to the state machine
+                    // and log would-be transmissions. No PTT, no audio.
+                    tx.feed(&mut store, cfg, band, &rows, cycle_start);
                     store.store_cycle(band, cycle_start, &rows);
                     write_state(state_path, serde_json::json!({
                         "state": "idle", "current_band": band.label, "freq": band.freq_hz,
@@ -229,6 +241,12 @@ mod daemon {
             Some("pause") => st.paused = true,
             Some("resume") => st.paused = false,
             Some("stop") => st.running = false,
+            Some("call") => {
+                if let Some(a) = v.get("arg").and_then(|a| a.as_str()) {
+                    st.pending_call = Some(a.to_ascii_uppercase());
+                }
+            }
+            Some("stop-tx") => st.stop_tx = true,
             Some("tune") => {
                 if let Some(f) = v.get("arg").and_then(|a| a.as_str()).and_then(|s| s.parse::<u32>().ok()) {
                     // One-cycle manual tune, resolved to a known band so
@@ -239,6 +257,171 @@ mod daemon {
             _ => {}
         }
         std::fs::remove_file(path).ok();
+    }
+
+    /// Dry-run driver: feeds decoded slots to the pure `TxMachine`
+    /// and records would-be transmissions in TX storage. It has no
+    /// PTT or audio-output path at all; `dry_run != "1"` disables it.
+    struct TxDriver {
+        machine: ft8_core::TxMachine,
+        pending: Option<String>,
+        last3: Vec<ft8_core::SlotOffsets>,
+        budget: ft8_core::AttemptBudget,
+        attempt: Option<AttemptMeta>,
+    }
+    struct AttemptMeta {
+        target: String,
+        band: &'static str,
+        freq_hz: u32,
+        started_utc: String,
+        offset: u32,
+        slots: u32,
+    }
+
+    impl TxDriver {
+        fn new(my_call: &str, my_grid: &str) -> Self {
+            Self {
+                machine: ft8_core::TxMachine::new(my_call, my_grid),
+                pending: None,
+                last3: Vec::new(),
+                budget: ft8_core::AttemptBudget::new(20),
+                attempt: None,
+            }
+        }
+
+        fn handle_stop_tx(&mut self, store: &mut crate::store::Store) {
+            if let ft8_core::Action::Abort(r) = self.machine.stop_tx() {
+                self.finish_abort(store, r);
+            }
+        }
+
+        fn feed(&mut self, store: &mut crate::store::Store, cfg: &ft8_core::Config, band: &'static Band, rows: &[ft8_core::Decode], cycle_start: f64) {
+            let slot: ft8_core::SlotOffsets = rows.iter().filter_map(|d| ft8_core::first_call(&d.raw).map(|c| (c, d.offset))).collect();
+            self.last3.push(slot);
+            if self.last3.len() > 3 { self.last3.remove(0); }
+            let incoming: Vec<ft8_core::Incoming> = rows.iter().map(|d| decode_to_incoming(d, cfg)).collect();
+            let now_utc = store_utc(cycle_start);
+            if self.machine.state() == ft8_core::TxState::Idle {
+                if let Some(target) = self.pending.take() {
+                    self.try_start(store, cfg, band, &incoming, &target, true, cycle_start, &now_utc);
+                } else {
+                    self.try_auto(store, cfg, band, &incoming, cycle_start, &now_utc);
+                }
+                return;
+            }
+            if let Some(a) = self.attempt.as_mut() { a.slots += 1; }
+            match self.machine.on_slot(&incoming) {
+                ft8_core::Action::Transmit(msg) => {
+                    if let Some(a) = &self.attempt {
+                        let _ = store.record_tx_audit(&a.started_utc, &a.target, a.offset, &msg, None, &format!("dry-run busy_slots={}", self.last3.len()));
+                    }
+                    eprintln!("ft8d: DRY-RUN TX would send: {msg}");
+                }
+                ft8_core::Action::Complete => self.finish_complete(store),
+                ft8_core::Action::Abort(r) => self.finish_abort(store, r),
+                ft8_core::Action::Wait => {}
+            }
+        }
+
+        fn try_auto(&mut self, store: &mut crate::store::Store, cfg: &ft8_core::Config, band: &'static Band, incoming: &[ft8_core::Incoming], cycle_start: f64, now_utc: &str) {
+            if !self.gates_open(store, cycle_start) { return; }
+            let worked = store.worked_set();
+            for d in incoming {
+                if !d.addressed_to_us || d.garbled || cfg.my_calls.iter().any(|c| c.eq_ignore_ascii_case(&d.sender)) {
+                    continue;
+                }
+                if !matches!(d.kind, ft8_core::MsgKind::Grid | ft8_core::MsgKind::Report(_)) { continue; }
+                // Incoming carries no grid; novelty is judged on the
+                // call (and country via prefix) only.
+                if !ft8_core::novelty_for(&worked, &d.sender, None).is_any() { continue; }
+                if store.tx_suppressed(&d.sender, now_utc) { continue; }
+                self.try_start(store, cfg, band, incoming, &d.sender, false, cycle_start, now_utc);
+                break;
+            }
+        }
+
+        fn try_start(&mut self, store: &mut crate::store::Store, _cfg: &ft8_core::Config, band: &'static Band, incoming: &[ft8_core::Incoming], target: &str, _manual: bool, cycle_start: f64, now_utc: &str) {
+            if !self.gates_open(store, cycle_start) { return; }
+            if store.tx_suppressed(target, now_utc) { return; }
+            let Some(offset) = ft8_core::pick_offset(&self.last3, target) else { return; };
+            if !self.budget.try_record(cycle_start as u64) { return; }
+            let snr = incoming.iter().find(|d| d.sender.eq_ignore_ascii_case(target) && !d.garbled).and_then(|d| d.snr);
+            if let ft8_core::Action::Transmit(msg) = self.machine.start(target, snr) {
+                self.attempt = Some(AttemptMeta { target: target.to_ascii_uppercase(), band: band.label, freq_hz: band.freq_hz, started_utc: now_utc.to_string(), offset, slots: 0 });
+                let _ = store.record_tx_audit(now_utc, target, offset, &msg, None, &format!("dry-run busy_slots={}", self.last3.len()));
+                eprintln!("ft8d: DRY-RUN TX would send: {msg} @ {offset} Hz");
+            }
+        }
+
+        /// All start gates except suppression/budget: dry-run on,
+        /// and both expiring confirmations present.
+        fn gates_open(&self, store: &crate::store::Store, now: f64) -> bool {
+            if store.tx_get("dry_run").as_deref() != Some("1") { return false; }
+            let now = now as i64;
+            let fresh = |k: &str| store.tx_get(k).and_then(|v| iso_epoch(&v)).is_some_and(|e| now >= e && now - e < 3600);
+            fresh("tx_enable") && fresh("tx_arm")
+        }
+
+        fn finish_complete(&mut self, store: &mut crate::store::Store) {
+            if let Some(a) = self.attempt.take() {
+                let _ = store.record_tx_attempt(&a.started_utc, &a.target, a.band, a.freq_hz, "completed", None, a.slots);
+            }
+            self.machine.reset();
+        }
+        fn finish_abort(&mut self, store: &mut crate::store::Store, reason: ft8_core::AbortReason) {
+            if let Some(a) = self.attempt.take() {
+                let _ = store.record_tx_attempt(&a.started_utc, &a.target, a.band, a.freq_hz, "aborted", Some(&format!("{reason:?}")), a.slots);
+                if !matches!(reason, ft8_core::AbortReason::StopTx) {
+                    let until = store_utc(epoch_now() + 3600.0);
+                    let _ = store.record_tx_suppression(&a.target, "failed", &until, &format!("{reason:?}"));
+                }
+            }
+            self.machine.reset();
+        }
+    }
+
+    fn store_utc(epoch: f64) -> String {
+        let (y, mo, d, h, mi, s) = civil_from_epoch(epoch as i64);
+        format!("{y:04}-{mo:02}-{d:02}T{h:02}:{mi:02}:{s:02}Z")
+    }
+    fn iso_epoch(s: &str) -> Option<i64> {
+        if s.len() != 20 || !s.ends_with('Z') { return None; }
+        let n = |a: usize, b: usize| s.get(a..b)?.parse::<i64>().ok();
+        let (y, mo, d, h, mi, sec) = (n(0, 4)?, n(5, 7)?, n(8, 10)?, n(11, 13)?, n(14, 16)?, n(17, 19)?);
+        let yy = if mo <= 2 { y - 1 } else { y };
+        let era = yy.div_euclid(400);
+        let yoe = yy.rem_euclid(400);
+        let mp = if mo > 2 { mo - 3 } else { mo + 9 };
+        let doy = (153 * mp + 2) / 5 + d - 1;
+        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+        Some((era * 146_097 + doe - 719_468) * 86_400 + h * 3_600 + mi * 60 + sec)
+    }
+    fn decode_to_incoming(d: &ft8_core::Decode, cfg: &ft8_core::Config) -> ft8_core::Incoming {
+        let Some(sender) = ft8_core::first_call(&d.raw) else {
+            return ft8_core::Incoming::garbled("");
+        };
+        if d.raw.split_whitespace().any(|t| t.starts_with('<')) {
+            return ft8_core::Incoming::garbled(&sender);
+        }
+        let tokens: Vec<&str> = d.raw.split_whitespace().collect();
+        let addressed = tokens.get(1).is_some_and(|t| cfg.my_calls.iter().any(|c| c.eq_ignore_ascii_case(t)));
+        let kind = if tokens.iter().any(|&t| t == "73") {
+            ft8_core::MsgKind::SeventyThree
+        } else if tokens.iter().any(|&t| t == "RR73" || t == "RRR") {
+            ft8_core::MsgKind::Rr73
+        } else if let Some(r) = tokens.iter().find_map(|t| parse_report(t)) {
+            ft8_core::MsgKind::Report(r)
+        } else if ft8_core::grid_of(&d.raw).is_some() {
+            ft8_core::MsgKind::Grid
+        } else {
+            ft8_core::MsgKind::Other
+        };
+        ft8_core::Incoming::clean(&sender, addressed, kind, Some(d.snr.clamp(-128, 127) as i8))
+    }
+    fn parse_report(t: &str) -> Option<i8> {
+        let rest = t.strip_prefix('R')?;
+        if rest.len() < 2 || !rest[1..].bytes().all(|b| b.is_ascii_digit()) { return None; }
+        rest.parse::<i8>().ok()
     }
 
     fn epoch_now() -> f64 {
